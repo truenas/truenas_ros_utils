@@ -16,7 +16,8 @@ use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkey::PKey;
 use openssl::ssl::{
-    SslConnector, SslMethod, SslSessionRef, SslStream, SslVerifyMode,
+    HandshakeError, SslConnector, SslMethod, SslSessionRef, SslStream,
+    SslVerifyMode,
 };
 use openssl::x509::{X509, X509NameBuilder};
 use std::net::TcpStream;
@@ -95,6 +96,32 @@ pub fn connect_tls12(
         config.set_use_server_name_indication(false);
     }
     config.connect(sni.unwrap_or("unnamed"), stream).unwrap()
+}
+
+/// Attempt [`connect_tls12`]'s handshake against a server that is to
+/// refuse it, and return the reason codes the client's libssl recorded
+/// for the refusal.
+pub fn refused_tls12(stream: TcpStream) -> Vec<i32> {
+    let mut builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
+    builder.set_verify(SslVerifyMode::NONE);
+    builder
+        .set_max_proto_version(Some(openssl::ssl::SslVersion::TLS1_2))
+        .unwrap();
+    let connector = builder.build();
+    let mut config = connector.configure().unwrap();
+    config.set_verify_hostname(false);
+    config.set_use_server_name_indication(false);
+    match config.connect("unnamed", stream) {
+        Ok(_) => panic!("the server accepted a peer capped at TLS 1.2"),
+        Err(HandshakeError::Failure(mid)) => mid
+            .error()
+            .ssl_error()
+            .map(|stack| {
+                stack.errors().iter().map(|e| e.reason_code()).collect()
+            })
+            .unwrap_or_default(),
+        Err(other) => panic!("the client failed before the server: {other}"),
+    }
 }
 
 /// Connect at TLS 1.2 offering `session`, and report whether the server

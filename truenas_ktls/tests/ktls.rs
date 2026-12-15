@@ -13,7 +13,12 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd};
 use std::time::Duration;
-use truenas_ktls::{Acceptor, Error};
+use truenas_ktls::{Acceptor, Error, TlsVersion};
+
+/// The `protocol_version` alert (70, RFC 8446 §6) as the receiving
+/// side's libssl reports it: `SSL_AD_REASON_OFFSET` (1000) plus the
+/// alert's code.
+const ALERT_PROTOCOL_VERSION: i32 = 1070;
 
 /// An acceptor over fresh material, plus the listener its cases accept
 /// from.
@@ -99,6 +104,61 @@ fn pre_engagement_failures_classify() {
     let err = acceptor.accept(conn.as_fd()).unwrap_err();
     assert_eq!(err, Error::NonBlocking);
     drop(parked);
+}
+
+/// RFC 8446 Appendix D.2: a server that supports only versions above a
+/// client's `legacy_version`, offered without `supported_versions`,
+/// must abort with a `protocol_version` alert. Under a TLS 1.3 floor a
+/// peer capped at TLS 1.2 is that client. The refusal must reach the
+/// consumer as [`Error::Version`], apart from a handshake that broke,
+/// and the peer as that alert. None of it needs kernel TLS.
+#[test]
+fn a_peer_below_the_floor_is_refused_as_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let (acceptor, listener) = rig(dir.path(), "floor");
+    let acceptor = acceptor.with_min_version(TlsVersion::Tls13);
+    let addr = listener.local_addr().unwrap();
+
+    let client = std::thread::spawn(move || {
+        common::refused_tls12(TcpStream::connect(addr).unwrap())
+    });
+    let (conn, _) = listener.accept().unwrap();
+    let err = acceptor.accept(conn.as_fd()).unwrap_err();
+    assert_eq!(err, Error::Version);
+    drop(conn);
+    let reasons = client.join().unwrap();
+    assert!(
+        reasons.contains(&ALERT_PROTOCOL_VERSION),
+        "the client saw {reasons:?}"
+    );
+}
+
+/// The floor admits the version it names and those above it: a TLS 1.3
+/// floor serves a client offering TLS 1.3, and a TLS 1.2 floor serves a
+/// client capped at TLS 1.2. Catches a floor mapped to the wrong
+/// version, which refuses every peer or none.
+#[test]
+fn the_floor_admits_its_version_and_above() {
+    let Some(()) = common::engaged() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let (acceptor, listener) = rig(dir.path(), "floor-admits");
+    let addr = listener.local_addr().unwrap();
+
+    let strict = acceptor.clone().with_min_version(TlsVersion::Tls13);
+    let client = std::thread::spawn(move || {
+        common::connect(TcpStream::connect(addr).unwrap(), None);
+    });
+    let (conn, _) = listener.accept().unwrap();
+    assert_eq!(strict.accept(conn.as_fd()).unwrap().version, "TLSv1.3");
+    client.join().unwrap();
+
+    let lenient = acceptor.with_min_version(TlsVersion::Tls12);
+    let client = std::thread::spawn(move || {
+        common::connect_tls12(TcpStream::connect(addr).unwrap(), None);
+    });
+    let (conn, _) = listener.accept().unwrap();
+    assert_eq!(lenient.accept(conn.as_fd()).unwrap().version, "TLSv1.2");
+    client.join().unwrap();
 }
 
 /// Entries another libssl user left in this thread's error queue must

@@ -45,12 +45,20 @@
 //! none. [`Handshake::rx_no_pad`] reports what was installed, and
 //! [`Acceptor::without_rx_no_pad`] declines it.
 //!
+//! # Protocol versions
+//!
+//! An acceptor negotiates TLS 1.2 and TLS 1.3.
+//! [`Acceptor::with_min_version`] raises the floor to TLS 1.3. A peer
+//! that offers nothing at or above the floor is refused with a
+//! `protocol_version` alert and reported as [`Error::Version`].
+//!
 //! # Rotation
 //!
 //! [`Acceptor`] is `Clone + Send + Sync` over a reference-counted
 //! context. Rotating certificates is building a new acceptor and
 //! swapping which one the caller hands connections to; a handshake in
-//! flight holds its own reference, so nothing tears.
+//! flight holds its own reference, so nothing tears. The floor belongs
+//! to the acceptor, so a rotated-in acceptor takes its own.
 //!
 //! # Requirements
 //!
@@ -64,5 +72,5 @@
 mod acceptor;
 mod error;
 
-pub use acceptor::{Acceptor, Handshake};
+pub use acceptor::{Acceptor, Handshake, TlsVersion};
 pub use error::{Error, Result};
