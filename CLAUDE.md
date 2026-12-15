@@ -588,7 +588,9 @@ nothing of each other's. An `unshare_fs` that did nothing shows as a umask
 that reached a thread which never set it. The tests of `act_as` need root,
 and `TRUENAS_THREAD_REQUIRE_ROOT=1` turns their skip into a failure. A child
 that re-executes the test binary holds the guard to its abort. CI runs the
-tests as root in a Debian trixie container, plain and under memcheck.
+tests of `act_as` as root in a Debian trixie container, plain and under
+memcheck. The rest runs in the jobs of a user, since the default seccomp
+profile of a container refuses `unshare(2)`.
 
 ## `truenas_xdr`
 

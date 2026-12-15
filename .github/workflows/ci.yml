@@ -246,9 +246,10 @@ jobs:
         TRUENAS_CHRONY_REQUIRE_CHRONYD: "1"
         TRUENAS_CHRONY_REQUIRE_ROOT: "1"
 
-  # truenas_thread as root, whose tests of act_as need CAP_SETUID and
-  # CAP_SETGID, plain and under memcheck. The jobs above run as a user, so
-  # those tests skip there.
+  # The tests of act_as as root, since they need CAP_SETUID and CAP_SETGID,
+  # plain and under memcheck. The jobs above run as a user, so those tests
+  # skip there. The rest of truenas_thread runs there, since the default
+  # seccomp profile of a container refuses unshare(2).
   thread:
     name: truenas_thread (Debian trixie, as root)
     runs-on: ubuntu-latest
@@ -274,7 +275,7 @@ jobs:
         key: cargo-trixie-thread-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
 
     - name: test
-      run: cargo test -p truenas_thread --locked
+      run: cargo test -p truenas_thread --test act_as --locked
       env:
         TRUENAS_THREAD_REQUIRE_ROOT: "1"
 
@@ -284,6 +285,6 @@ jobs:
           --error-exitcode=99 --leak-check=full \
           --errors-for-leak-kinds=definite --keep-debuginfo=yes --quiet \
           --suppressions=$PWD/valgrind.supp --trace-children=yes" \
-          cargo test -p truenas_thread --locked
+          cargo test -p truenas_thread --test act_as --locked
       env:
         TRUENAS_THREAD_REQUIRE_ROOT: "1"
