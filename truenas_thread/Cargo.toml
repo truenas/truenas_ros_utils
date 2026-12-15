@@ -1,15 +1,16 @@
 # SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 # SPDX-License-Identifier: MIT
 # `truenas_thread` is the state of the calling thread that a server keeps
-# apart from the rest of its process, which so far is its umask.
+# apart from the rest of its process, which is its umask and its credentials.
 #
-# It calls `unshare(2)` and `umask(2)` through `libc` and links nothing else.
+# It calls `unshare(2)`, `umask(2)` and the system calls that set a thread's
+# credentials through `libc`, and links nothing else.
 [package]
 name = "truenas_thread"
 version = "0.1.0"
-description = "The umask of the calling thread, apart from the rest of its process"
+description = "The umask and the credentials of the calling thread, apart from the rest of its process"
 categories = ["os::unix-apis"]
-keywords = ["umask", "unshare", "thread"]
+keywords = ["umask", "unshare", "thread", "credentials", "capabilities"]
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -26,3 +27,8 @@ workspace = true
 [[test]]
 name = "umask"
 path = "tests/umask.rs"
+
+# The credentials `act_as` gives one thread, and their return. Needs root.
+[[test]]
+name = "act_as"
+path = "tests/act_as.rs"

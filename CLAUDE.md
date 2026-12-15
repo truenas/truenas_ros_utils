@@ -560,17 +560,37 @@ them.
 
 ## `truenas_thread`
 
-`unshare_fs` and `umask` are the crate's whole binding, so `lib.rs` lifts
-`unsafe_code` for both. A thread's umask lives in the `fs_struct` it shares
-with the rest of its process until it unshares one of its own, and the
-threads it creates after share that copy. The kernel keeps the permission
-bits of a umask alone, and the crate takes that as given.
+`unshare_fs`, `umask` and `act_as` are the crate's whole binding, so
+`lib.rs` lifts `unsafe_code` for them. A thread's umask lives in the
+`fs_struct` it shares with the rest of its process until it unshares one of
+its own. The threads it creates after share that copy. The kernel keeps the
+permission bits of a umask alone, and the crate takes that as given.
 
-Each test unshares in a thread of its own, which ends with it, and reads a
-umask from `/proc/thread-self/status` rather than by setting one. The
-process's umask never changes, so tests that run at once see nothing of each
-other's, and an `unshare_fs` that did nothing shows as a umask that reached a
-thread which never set it.
+`act_as` gives the calling thread alone a caller's effective uid, effective
+gid, groups and effective capabilities. It makes the system calls itself,
+since the wrappers of glibc change every thread. The real and saved IDs
+stay, so the thread can always become itself again. The kernel clears the
+effective capabilities when the effective uid leaves 0. It raises the whole
+permitted set when the uid comes back (`cap_emulate_setxuid`). So the call
+sets the capabilities it was given after the IDs.
+
+The guard, `Acting`, raises the capabilities before it gives back the
+groups, since `setgroups` needs CAP_SETGID. It sets the old effective set
+again last, so a thread that held less than its permitted set holds no more
+afterwards. `Acting` is `!Send`, since it gives back the credentials of
+whichever thread drops it. A guard that cannot give them back aborts the
+process, since the thread would run what comes next with part of a caller's.
+
+Each test unshares or switches in a thread of its own, which ends with it,
+and reads a umask or credentials from `/proc/thread-self/status`. The
+process's umask and credentials never change, so tests that run at once see
+nothing of each other's. An `unshare_fs` that did nothing shows as a umask
+that reached a thread which never set it. The tests of `act_as` need root,
+and `TRUENAS_THREAD_REQUIRE_ROOT=1` turns their skip into a failure. A child
+that re-executes the test binary holds the guard to its abort. CI runs the
+tests of `act_as` as root in a Debian trixie container, plain and under
+memcheck. The rest runs in the jobs of a user, since the default seccomp
+profile of a container refuses `unshare(2)`.
 
 ## `truenas_xdr`
 
@@ -643,6 +663,7 @@ TRUENAS_MDB_REQUIRE_PYTHON=1 TRUENAS_PAM_REQUIRE_MODULES=1 \
     TRUENAS_KTLS_REQUIRE_SYSTEM=1 \
     TRUENAS_KRB5_REQUIRE_KDC=1 TRUENAS_GSSAPI_REQUIRE_KDC=1 \
     TRUENAS_CHRONY_REQUIRE_CHRONYD=1 TRUENAS_CHRONY_REQUIRE_ROOT=1 \
+    TRUENAS_THREAD_REQUIRE_ROOT=1 \
     cargo test --workspace
 cargo test -p truenas_xdr --no-default-features
 cargo doc --workspace --no-deps          # must be warning-free
@@ -657,6 +678,7 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="valgrind --error-exitcode=99 \
     TRUENAS_NSS_REQUIRE_NAMESPACE=1 \
     TRUENAS_KTLS_REQUIRE_SYSTEM=1 \
     TRUENAS_KRB5_REQUIRE_KDC=1 TRUENAS_GSSAPI_REQUIRE_KDC=1 \
+    TRUENAS_THREAD_REQUIRE_ROOT=1 \
     cargo test --workspace --exclude truenas_chrony
 ```
 
