@@ -17,7 +17,7 @@ use foreign_types::ForeignType;
 use openssl::error::ErrorStack;
 use openssl::ssl::{
     NameType, Ssl, SslAcceptor, SslFiletype, SslMethod, SslOptions,
-    SslSessionCacheMode,
+    SslSessionCacheMode, SslVersion,
 };
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::raw::c_int;
@@ -35,6 +35,33 @@ const SSL_OP_ENABLE_KTLS: u64 = 1 << 3;
 /// `openssl-sys` exports no SSL reason codes.
 const SSL_R_UNEXPECTED_EOF: c_int = 294;
 
+/// `SSL_R_UNSUPPORTED_PROTOCOL` from `<openssl/sslerr.h>`: the peer
+/// offered versions, none of them enabled.
+const SSL_R_UNSUPPORTED_PROTOCOL: c_int = 258;
+
+/// `SSL_R_VERSION_TOO_LOW` from `<openssl/sslerr.h>`: the peer offered
+/// only versions below every one the library implements.
+const SSL_R_VERSION_TOO_LOW: c_int = 396;
+
+/// The lowest protocol version an [`Acceptor`] negotiates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TlsVersion {
+    /// TLS 1.2, the default.
+    Tls12,
+    /// TLS 1.3.
+    Tls13,
+}
+
+impl From<TlsVersion> for SslVersion {
+    fn from(version: TlsVersion) -> SslVersion {
+        match version {
+            TlsVersion::Tls12 => SslVersion::TLS1_2,
+            TlsVersion::Tls13 => SslVersion::TLS1_3,
+        }
+    }
+}
+
 /// A TLS server context that accepts connections onto kernel TLS.
 ///
 /// Cloning shares the underlying context by reference count, and an
@@ -45,6 +72,7 @@ const SSL_R_UNEXPECTED_EOF: c_int = 294;
 pub struct Acceptor {
     inner: SslAcceptor,
     rx_no_pad: bool,
+    min_version: TlsVersion,
 }
 
 impl fmt::Debug for Acceptor {
@@ -107,7 +135,20 @@ impl Acceptor {
         Ok(Acceptor {
             inner: builder.build(),
             rx_no_pad: true,
+            min_version: TlsVersion::Tls12,
         })
+    }
+
+    /// Refuse a peer that cannot negotiate `version` or a later one.
+    ///
+    /// The floor holds for every handshake this acceptor runs, and its
+    /// clones run. A peer that offers nothing at or above it is refused
+    /// with a `protocol_version` alert, as [`Error::Version`]. The
+    /// default is [`TlsVersion::Tls12`].
+    #[must_use]
+    pub fn with_min_version(mut self, version: TlsVersion) -> Acceptor {
+        self.min_version = version;
+        self
     }
 
     /// Accept without requesting opportunistic zero-copy receive.
@@ -146,7 +187,9 @@ impl Acceptor {
     pub fn accept(&self, fd: BorrowedFd<'_>) -> Result<Handshake> {
         let raw = fd.as_raw_fd();
         confirm_blocking(raw)?;
-        let ssl = Ssl::new(self.inner.context())
+        let mut ssl = Ssl::new(self.inner.context())
+            .map_err(|err| Error::Handshake(stack_text(&err)))?;
+        ssl.set_min_proto_version(Some(self.min_version.into()))
             .map_err(|err| Error::Handshake(stack_text(&err)))?;
         // SAFETY: `raw` is a live descriptor for the borrow's duration,
         // and BIO_NOCLOSE keeps the BIO from ever closing it. `SSL_set_bio`
@@ -257,14 +300,22 @@ fn classify(code: c_int, errno: i32, stack: &ErrorStack) -> Error {
         },
         _ => {
             // libssl reports a peer that vanished mid-handshake as an
-            // SSL-level error, not a syscall EOF; the reason code is its
-            // stable name.
-            if stack
-                .errors()
-                .iter()
-                .any(|err| err.reason_code() == SSL_R_UNEXPECTED_EOF)
-            {
+            // SSL-level error, not a syscall EOF, and a peer below the
+            // floor by the reason it sent `protocol_version` for; the
+            // reason code is the stable name of each.
+            let reason = |wanted: &[c_int]| {
+                stack
+                    .errors()
+                    .iter()
+                    .any(|err| wanted.contains(&err.reason_code()))
+            };
+            if reason(&[SSL_R_UNEXPECTED_EOF]) {
                 Error::Disconnected
+            } else if reason(&[
+                SSL_R_UNSUPPORTED_PROTOCOL,
+                SSL_R_VERSION_TOO_LOW,
+            ]) {
+                Error::Version
             } else {
                 Error::Handshake(stack_text(stack))
             }

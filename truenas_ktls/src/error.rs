@@ -20,6 +20,10 @@ pub enum Error {
     /// other than TLS, or negotiation broke down. Carries the libssl
     /// error-stack text.
     Handshake(Box<str>),
+    /// The peer offered no protocol version at or above the acceptor's
+    /// floor ([`Acceptor::with_min_version`](crate::Acceptor::with_min_version)),
+    /// and was refused with a `protocol_version` alert.
+    Version,
     /// The peer closed the connection before the handshake finished.
     Disconnected,
     /// The handshake stopped waiting for the peer. The wait is bounded by
@@ -56,6 +60,10 @@ impl fmt::Display for Error {
             Error::Handshake(text) => {
                 write!(f, "TLS handshake failed: {text}")
             }
+            Error::Version => f.write_str(
+                "Peer offered no TLS version at or above the server's \
+                 minimum",
+            ),
             Error::Disconnected => {
                 f.write_str("Peer disconnected during the TLS handshake")
             }
@@ -97,7 +105,7 @@ impl From<Error> for io::Error {
             Error::Disconnected => {
                 io::Error::new(io::ErrorKind::UnexpectedEof, err)
             }
-            Error::Handshake(_) | Error::NotEngaged { .. } => {
+            Error::Handshake(_) | Error::Version | Error::NotEngaged { .. } => {
                 io::Error::new(io::ErrorKind::InvalidData, err)
             }
             Error::NonBlocking => {
@@ -121,6 +129,7 @@ mod tests {
         let hs = Error::Handshake("wrong version number".into()).to_string();
         assert!(hs.contains("wrong version number"), "{hs}");
 
+        assert!(Error::Version.to_string().contains("version"));
         assert!(!Error::Disconnected.to_string().is_empty());
         assert!(Error::Stalled.to_string().contains("timeout"));
         assert!(Error::NonBlocking.to_string().contains("non-blocking"));
@@ -170,6 +179,12 @@ mod tests {
         );
         assert_eq!(
             io::Error::from(Error::Handshake("x".into())).kind(),
+            io::ErrorKind::InvalidData
+        );
+        // A refused version is the peer's protocol, like a failed
+        // handshake: it must not read as a timeout or an EOF.
+        assert_eq!(
+            io::Error::from(Error::Version).kind(),
             io::ErrorKind::InvalidData
         );
         // Caller misuse, not peer behaviour: it must not read as a
