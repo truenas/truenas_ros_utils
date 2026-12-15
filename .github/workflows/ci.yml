@@ -245,3 +245,45 @@ jobs:
       env:
         TRUENAS_CHRONY_REQUIRE_CHRONYD: "1"
         TRUENAS_CHRONY_REQUIRE_ROOT: "1"
+
+  # truenas_thread as root, whose tests of act_as need CAP_SETUID and
+  # CAP_SETGID, plain and under memcheck. The jobs above run as a user, so
+  # those tests skip there.
+  thread:
+    name: truenas_thread (Debian trixie, as root)
+    runs-on: ubuntu-latest
+    container: rust:1-trixie
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install system dependencies
+      run: |
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          --no-install-recommends valgrind
+        valgrind --version
+        cargo --version && rustc --version
+
+    - name: Cache cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          /usr/local/cargo/registry
+          /usr/local/cargo/git
+          target
+        key: cargo-trixie-thread-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+
+    - name: test
+      run: cargo test -p truenas_thread --locked
+      env:
+        TRUENAS_THREAD_REQUIRE_ROOT: "1"
+
+    - name: valgrind
+      run: |
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="valgrind \
+          --error-exitcode=99 --leak-check=full \
+          --errors-for-leak-kinds=definite --keep-debuginfo=yes --quiet \
+          --suppressions=$PWD/valgrind.supp --trace-children=yes" \
+          cargo test -p truenas_thread --locked
+      env:
+        TRUENAS_THREAD_REQUIRE_ROOT: "1"
