@@ -39,8 +39,8 @@
 
 - `truenas_chrony/` judges whether the local chronyd's time can be trusted.
 - `truenas_jsonrpc/` is JSON-RPC 2.0 for both roles, with no I/O.
-- `truenas_ktls/` engages kernel TLS on accepted sockets over the system
-  libssl.
+- `truenas_ktls/` engages kernel TLS on accepted and connected sockets over
+  the system libssl.
 - `truenas_mdb/` binds the system LMDB.
 - `truenas_metafmt/` is the versioned record of how a dataset lays out its
   files.
@@ -187,10 +187,10 @@ Do not change these without a new reason.
   Plaintext must never pass for TLS.
 - The handshake runs over a socket BIO on the real descriptor, which is what
   lets libssl install kernel TLS. The BIO never owns the descriptor.
-- Once `accept` returns, nothing of the call remains. Plain reads and writes
-  on the socket carry the connection.
-- `accept` blocks. The caller bounds it with the socket's own timeouts, and an
-  elapsed timeout is `Error::Stalled`.
+- Once `accept` or `connect` returns, nothing of the call remains. Plain
+  reads and writes on the socket carry the connection.
+- `accept` and `connect` block. The caller bounds them with the socket's own
+  timeouts, and an elapsed timeout is `Error::Stalled`.
 - An `Acceptor` is `Clone` over a reference-counted context. Certificate
   rotation is building a new acceptor and swapping which one the caller uses.
 - An in-flight handshake keeps its own context alive.
@@ -200,9 +200,24 @@ Do not change these without a new reason.
   handshake that an acceptor runs.
 - A peer that offers nothing at or above the floor is refused with libssl's
   `protocol_version` alert. It classifies as `Error::Version`, apart from
+  `Error::Handshake`, and so does a peer that refuses this side's versions.
+- A `Connector` trusts the system's certificate authorities, or only those
+  of a CA file in their place. The server's certificate must also carry the
+  name connected to, as a DNS name or an address.
+- A certificate that fails either check is `Error::Certificate`, apart from
   `Error::Handshake`.
+- A `Connector` offers only the TLS 1.2 suites of the acceptor's profile,
+  each an AEAD that the kernel carries. A server that picks another suite
+  would otherwise leave the connection unengaged.
+- A `Connector` never offers resumption. A TLS 1.3 server still sends
+  session tickets after the handshake, and they reach the caller's reads as
+  records that are not data.
+- `Connected::server_end_point` is the `tls-server-end-point` binding of RFC
+  5929 §4.1, for a SASL or GSS-API layer above.
 - `truenas_ktls/tests/ktls.rs` generates certificate material in-process and
   drives accepts against a userspace TLS client over loopback TCP.
+  `truenas_ktls/tests/connect.rs` drives connects against a userspace TLS
+  server the same way.
 - The engagement cases probe once with a real loopback handshake. They skip
   where the kernel or libssl cannot install TLS on a socket, and
   `TRUENAS_KTLS_REQUIRE_SYSTEM=1` turns the skip into a failure.

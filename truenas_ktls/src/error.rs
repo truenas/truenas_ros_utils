@@ -7,23 +7,27 @@ use std::{error, fmt, io};
 /// This crate's result type.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// An error from building an [`Acceptor`](crate::Acceptor) or accepting a
-/// connection.
+/// An error from building an [`Acceptor`](crate::Acceptor) or a
+/// [`Connector`](crate::Connector), or from a handshake.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
-    /// The acceptor could not be built: a certificate or key file that is
-    /// missing or malformed, or a key that does not match the certificate.
-    /// Carries the libssl error-stack text.
+    /// The context could not be built: a certificate, key or CA file that
+    /// is missing or malformed, or a key that does not match its
+    /// certificate. Carries the libssl error-stack text.
     Setup(Box<str>),
     /// The handshake failed at the TLS level: the peer spoke something
     /// other than TLS, or negotiation broke down. Carries the libssl
     /// error-stack text.
     Handshake(Box<str>),
-    /// The peer offered no protocol version at or above the acceptor's
-    /// floor ([`Acceptor::with_min_version`](crate::Acceptor::with_min_version)),
-    /// and was refused with a `protocol_version` alert.
+    /// The two sides share no protocol version. Either the peer offered
+    /// none at or above this side's floor, or it refused this side's with
+    /// a `protocol_version` alert.
     Version,
+    /// The server's certificate does not chain to a trusted authority or
+    /// does not carry the name connected to. Carries the verification
+    /// error's text.
+    Certificate(Box<str>),
     /// The peer closed the connection before the handshake finished.
     Disconnected,
     /// The handshake stopped waiting for the peer. The wait is bounded by
@@ -60,10 +64,12 @@ impl fmt::Display for Error {
             Error::Handshake(text) => {
                 write!(f, "TLS handshake failed: {text}")
             }
-            Error::Version => f.write_str(
-                "Peer offered no TLS version at or above the server's \
-                 minimum",
-            ),
+            Error::Version => {
+                f.write_str("The TLS peers share no protocol version")
+            }
+            Error::Certificate(text) => {
+                write!(f, "The server's TLS certificate was refused: {text}")
+            }
             Error::Disconnected => {
                 f.write_str("Peer disconnected during the TLS handshake")
             }
@@ -105,7 +111,10 @@ impl From<Error> for io::Error {
             Error::Disconnected => {
                 io::Error::new(io::ErrorKind::UnexpectedEof, err)
             }
-            Error::Handshake(_) | Error::Version | Error::NotEngaged { .. } => {
+            Error::Handshake(_)
+            | Error::Version
+            | Error::Certificate(_)
+            | Error::NotEngaged { .. } => {
                 io::Error::new(io::ErrorKind::InvalidData, err)
             }
             Error::NonBlocking => {
@@ -130,6 +139,8 @@ mod tests {
         assert!(hs.contains("wrong version number"), "{hs}");
 
         assert!(Error::Version.to_string().contains("version"));
+        let cert = Error::Certificate("hostname mismatch".into()).to_string();
+        assert!(cert.contains("hostname mismatch"), "{cert}");
         assert!(!Error::Disconnected.to_string().is_empty());
         assert!(Error::Stalled.to_string().contains("timeout"));
         assert!(Error::NonBlocking.to_string().contains("non-blocking"));
@@ -185,6 +196,10 @@ mod tests {
         // handshake: it must not read as a timeout or an EOF.
         assert_eq!(
             io::Error::from(Error::Version).kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            io::Error::from(Error::Certificate("x".into())).kind(),
             io::ErrorKind::InvalidData
         );
         // Caller misuse, not peer behaviour: it must not read as a

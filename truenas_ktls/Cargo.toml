@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 # SPDX-License-Identifier: MIT
-# `truenas_ktls` — kernel TLS for accepted connections: the system libssl
-# runs the handshake over the caller's socket, and the connection is refused
-# unless the kernel installed TLS crypto state in both directions.
+# `truenas_ktls` — kernel TLS for accepted and connected sockets: the system
+# libssl runs the handshake over the caller's socket, and the connection is
+# refused unless the kernel installed TLS crypto state in both directions.
 #
 # Links the system libssl/libcrypto; nothing is vendored. Build needs
 # `libssl-dev`; engaging a connection at run time needs a kernel with the
@@ -10,7 +10,7 @@
 [package]
 name = "truenas_ktls"
 version = "0.1.0"
-description = "Kernel TLS engagement for accepted sockets, over the system libssl"
+description = "Kernel TLS engagement for accepted and connected sockets, over the system libssl"
 categories = ["network-programming", "api-bindings"]
 keywords = ["ktls", "tls", "openssl", "linux", "truenas"]
 edition.workspace = true
@@ -44,3 +44,9 @@ workspace = true
 [[test]]
 name = "ktls"
 path = "tests/ktls.rs"
+
+# The connect path against a userspace TLS server over loopback TCP, under the
+# same engagement gate.
+[[test]]
+name = "connect"
+path = "tests/connect.rs"
