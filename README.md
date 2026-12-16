@@ -12,7 +12,7 @@ other; depend on the one you need.
 |---|---|
 | [`truenas_chrony`](truenas_chrony/) | Whether the local chronyd's time can be trusted: synchronization, sources and their NTS authentication, and chronyd's time |
 | [`truenas_jsonrpc`](truenas_jsonrpc/) | JSON-RPC 2.0 for both roles, doing no I/O: framing a byte stream, reading a call or an answer, and building either |
-| [`truenas_ktls`](truenas_ktls/) | Kernel TLS for accepted sockets: the system libssl runs the handshake, the kernel carries the connection from then on |
+| [`truenas_ktls`](truenas_ktls/) | Kernel TLS for accepted and connected sockets: the system libssl runs the handshake, the kernel carries the connection from then on |
 | [`truenas_mdb`](truenas_mdb/) | Bindings to the system LMDB (`liblmdb`): a pooled environment and a byte-oriented key/value store |
 | [`truenas_metafmt`](truenas_metafmt/) | A versioned record of how a dataset's files are laid out on disk, packed, unpacked and compared with no I/O |
 | [`truenas_nss`](truenas_nss/) | Direct passwd, group, and group-membership lookups against the system NSS service modules (`libnss_files`, `libnss_sss`, `libnss_winbind`), bypassing `nsswitch.conf`, and netgroup membership and the names of addresses through glibc's `innetgr` and `getnameinfo` |
@@ -82,12 +82,12 @@ never written. They skip where a namespace cannot be made, and
 `TRUENAS_NSS_REQUIRE_NAMESPACE=1`, which CI sets, makes that a failure
 instead.
 
-`truenas_ktls`'s suite generates certificate material in-process and drives
-accepts against a userspace TLS client over loopback TCP. The cases that
-prove engagement probe once with a real loopback handshake and skip where
-the kernel or libssl cannot install TLS on a socket.
-`TRUENAS_KTLS_REQUIRE_SYSTEM=1`, which CI sets, makes that a failure
-instead.
+`truenas_ktls`'s suites generate certificate material in-process and drive
+accepts against a userspace TLS client, and connects against a userspace TLS
+server, over loopback TCP. The cases that prove engagement probe once with a
+real loopback handshake and skip where the kernel or libssl cannot install TLS
+on a socket. `TRUENAS_KTLS_REQUIRE_SYSTEM=1`, which CI sets, makes that a
+failure instead.
 
 `truenas_chrony`'s wire, version, and client suites need nothing. Its
 chronyd-backed suite runs real chronyd per scenario without touching the

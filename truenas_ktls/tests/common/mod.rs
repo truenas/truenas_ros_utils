@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 // SPDX-License-Identifier: MIT
-//! Fixtures shared by the suite: certificate material generated
+//! Fixtures shared by the suites: certificate material generated
 //! in-process, the userspace client the crate's accepts are driven
-//! against, and the engagement gate with its skip-or-fail switch.
+//! against, the userspace server its connects are driven against, and the
+//! engagement gate with its skip-or-fail switch.
 
 // Not every case uses every helper.
 #![allow(dead_code)]
@@ -14,15 +15,23 @@ use openssl::bn::{BigNum, MsbOption};
 use openssl::ec::{EcGroup, EcKey};
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
-use openssl::pkey::PKey;
+use openssl::pkey::{PKey, Private};
 use openssl::ssl::{
-    HandshakeError, SslConnector, SslMethod, SslSessionRef, SslStream,
-    SslVerifyMode,
+    HandshakeError, SslAcceptor, SslConnector, SslMethod, SslSessionRef,
+    SslStream, SslVerifyMode, SslVersion,
 };
+use openssl::x509::extension::{
+    BasicConstraints, KeyUsage, SubjectAlternativeName,
+};
+use openssl::x509::store::X509StoreBuilder;
 use openssl::x509::{X509, X509NameBuilder};
+use std::io::Read;
+use std::net::TcpListener;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::thread::JoinHandle;
+use std::time::Duration;
 use truenas_ktls::{Acceptor, Error};
 
 /// A fresh self-signed certificate and key, written as PEM files named
@@ -201,4 +210,173 @@ pub fn engaged() -> Option<()> {
         }
         Err(other) => panic!("the engagement probe broke: {other}"),
     }
+}
+
+/// A certificate authority for the connector's cases: a self-signed
+/// certificate marked as one, and the key it signs with.
+pub struct Authority {
+    /// The authority's certificate.
+    pub cert: X509,
+    key: PKey<Private>,
+}
+
+fn ec_key() -> PKey<Private> {
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap()
+}
+
+fn name_for(cn: &str) -> openssl::x509::X509Name {
+    let mut name = X509NameBuilder::new().unwrap();
+    name.append_entry_by_nid(Nid::COMMONNAME, cn).unwrap();
+    name.build()
+}
+
+fn builder_for(cn: &str, key: &PKey<Private>) -> openssl::x509::X509Builder {
+    let name = name_for(cn);
+    let mut builder = X509::builder().unwrap();
+    builder.set_version(2).unwrap();
+    let mut serial = BigNum::new().unwrap();
+    serial.rand(64, MsbOption::MAYBE_ZERO, false).unwrap();
+    builder
+        .set_serial_number(&serial.to_asn1_integer().unwrap())
+        .unwrap();
+    builder.set_subject_name(&name).unwrap();
+    builder.set_pubkey(key).unwrap();
+    builder
+        .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    builder
+        .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+        .unwrap();
+    builder
+}
+
+/// A new certificate authority named `cn`.
+pub fn authority(cn: &str) -> Authority {
+    let key = ec_key();
+    let mut builder = builder_for(cn, &key);
+    builder.set_issuer_name(&name_for(cn)).unwrap();
+    builder
+        .append_extension(
+            BasicConstraints::new().critical().ca().build().unwrap(),
+        )
+        .unwrap();
+    builder
+        .append_extension(
+            KeyUsage::new()
+                .critical()
+                .key_cert_sign()
+                .crl_sign()
+                .build()
+                .unwrap(),
+        )
+        .unwrap();
+    builder.sign(&key, MessageDigest::sha256()).unwrap();
+    Authority {
+        cert: builder.build(),
+        key,
+    }
+}
+
+/// A certificate that `ca` issues to `cn` under `digest`, naming the DNS
+/// names `dns` and the addresses `ips`, and its key.
+pub fn issue(
+    ca: &Authority,
+    cn: &str,
+    dns: &[&str],
+    ips: &[&str],
+    digest: MessageDigest,
+) -> (X509, PKey<Private>) {
+    let key = ec_key();
+    let mut builder = builder_for(cn, &key);
+    builder.set_issuer_name(ca.cert.subject_name()).unwrap();
+    if !dns.is_empty() || !ips.is_empty() {
+        let mut san = SubjectAlternativeName::new();
+        for name in dns {
+            san.dns(name);
+        }
+        for ip in ips {
+            san.ip(ip);
+        }
+        let ext = san
+            .build(&builder.x509v3_context(Some(&ca.cert), None))
+            .unwrap();
+        builder.append_extension(ext).unwrap();
+    }
+    builder.sign(&ca.key, digest).unwrap();
+    (builder.build(), key)
+}
+
+/// Write `cert`, and `key` when given, as PEM files named for `name`.
+pub fn write_pem(
+    dir: &Path,
+    name: &str,
+    cert: &X509,
+    key: Option<&PKey<Private>>,
+) -> (PathBuf, PathBuf) {
+    let cert_path = dir.join(format!("{name}.crt.pem"));
+    let key_path = dir.join(format!("{name}.key.pem"));
+    std::fs::write(&cert_path, cert.to_pem().unwrap()).unwrap();
+    if let Some(key) = key {
+        std::fs::write(&key_path, key.private_key_to_pem_pkcs8().unwrap())
+            .unwrap();
+    }
+    (cert_path, key_path)
+}
+
+/// A userspace TLS server context over `cert` and `key`. It takes
+/// versions up to `max`, and verifies client certificates against
+/// `client_ca` when one is given. It sends no session tickets, which
+/// would reach a client's kernel TLS reads as records other than data.
+pub fn server_context(
+    cert: &X509,
+    key: &PKey<Private>,
+    max: Option<SslVersion>,
+    client_ca: Option<&X509>,
+) -> SslAcceptor {
+    let mut builder =
+        SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+    builder.set_certificate(cert).unwrap();
+    builder.set_private_key(key).unwrap();
+    builder.set_max_proto_version(max).unwrap();
+    if let Some(ca) = client_ca {
+        let mut store = X509StoreBuilder::new().unwrap();
+        store.add_cert(ca.clone()).unwrap();
+        builder.set_verify_cert_store(store.build()).unwrap();
+        builder.set_verify(
+            SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT,
+        );
+    }
+    builder.set_num_tickets(0).unwrap();
+    builder.build()
+}
+
+/// Serve one TLS connection in userspace from `listener`, run `then` on
+/// it, and keep the connection open until the client closes it.
+///
+/// The handshake's error text is returned in place of `then`'s result
+/// when the handshake fails.
+pub fn serve<T: Send + 'static>(
+    listener: TcpListener,
+    ctx: SslAcceptor,
+    then: impl FnOnce(&mut SslStream<TcpStream>) -> T + Send + 'static,
+) -> JoinHandle<Result<T, String>> {
+    std::thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut tls = ctx.accept(tcp).map_err(|err| err.to_string())?;
+        let out = then(&mut tls);
+        let mut sink = [0u8; 64];
+        while matches!(tls.read(&mut sink), Ok(n) if n > 0) {}
+        Ok(out)
+    })
+}
+
+/// A blocking client socket to `addr` with a read timeout, so a wedged
+/// case fails instead of hanging the binary.
+pub fn dial(addr: std::net::SocketAddr) -> TcpStream {
+    let conn = TcpStream::connect(addr).unwrap();
+    conn.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    conn
 }
