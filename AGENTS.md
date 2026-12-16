@@ -38,9 +38,7 @@
 ## Layout
 
 - `truenas_chrony/` judges whether the local chronyd's time can be trusted.
-- `truenas_gssapi/` is a GSSAPI acceptor over the system `libgssapi_krb5`.
 - `truenas_jsonrpc/` is JSON-RPC 2.0 for both roles, with no I/O.
-- `truenas_krb5/` binds the system MIT Kerberos.
 - `truenas_ktls/` engages kernel TLS on accepted sockets over the system
   libssl.
 - `truenas_mdb/` binds the system LMDB.
@@ -97,135 +95,6 @@ Do not change these without a new reason.
   skips into failures.
 - CI runs the crate in a Debian trixie container because Ubuntu's chrony 4.5
   is below the floor.
-
-### `truenas_krb5`
-
-- The crate links the system MIT `libkrb5` and `libk5crypto`, where
-  `krb5_c_string_to_key` lives.
-- Kerberos state such as `krb5.conf`, key tables and credential caches is
-  host state that every other consumer shares. One implementation must
-  interpret it, so there is nothing to vendor.
-- Every handle owns its `krb5_context` because libkrb5 binds a handle to the
-  context that produced it and forbids concurrent use
-  (`truenas_krb5/src/context.rs`).
-- `Keytab` and `Ccache` are `Send` and not `Sync`. Handles never mix across
-  values, and the API has no context type.
-- A context per value costs one configuration read per value, which is why
-  `kinit_keytab` takes names and resolves the handles itself rather than
-  accepting them.
-- `Error` records the message of `krb5_get_error_message` the moment it sees
-  a non-zero code and owns the message from then on
-  (`truenas_krb5/src/error.rs`). The message can carry detail about the
-  failing call only until the next call on the context.
-- `ErrCode` is the krb5 com_err table, with variant names verbatim from
-  `krb5.h` and values pinned to the linked library.
-- The table has retired slots, so `from_raw` is a match rather than a range.
-- System `errno` values pass through raw. The crate's own refusals, an
-  interior NUL and a non-UTF-8 identity, are `EINVAL`.
-- Key tables go through the library in every direction, so the on-disk
-  format is always libkrb5's own (`truenas_krb5/src/keytab.rs`).
-- `Keytab::from_bytes` backs a `FILE` table with an anonymous `memfd` reached
-  through `/proc/self/fd`, so key material from a database column never
-  touches a filesystem path.
-- `as_bytes` serializes by writing the entries into a fresh `memfd`-backed
-  table and reading the file back.
-- The `FILE` writer stamps its own write time, so a serialize round trip
-  keeps principals, keys, versions and enctypes but not timestamps.
-  `truenas_krb5/tests/krb5.rs` states this.
-- Key bytes are scrubbed before release and redacted in `Debug`.
-- Principals parse and unparse through the library, whose quoting rules are
-  the wire contract.
-- A realm and its components must be UTF-8 because they are identity.
-- `truenas_krb5/tests/krb5.rs` is hermetic because each case re-executes with
-  a generated `KRB5_CONFIG`. It reproduces the DES3 string-to-key vector of
-  RFC 3961 Appendix A.4 byte for byte.
-- The AES vectors are not reachable through the default-parameter path.
-  `truenas_krb5/tests/kdc.rs` pins them instead, because a key table that
-  this crate derives from a password must satisfy a real AS exchange against
-  a throwaway KDC.
-- That suite skips without the MIT KDC tools, and
-  `TRUENAS_KRB5_REQUIRE_KDC=1` makes the skip a failure.
-- The crate knows MIT Kerberos and nothing above it. What a principal may do
-  and which key table or cache a deployment uses are the consumer's.
-
-### `truenas_gssapi`
-
-- The crate links the system `libgssapi_krb5`. A GSSAPI exchange is only
-  meaningful against the host's Kerberos state and the mechanisms that the
-  mechglue carries, so there is nothing to vendor.
-- The crate is an acceptor only. It binds `gss_accept_sec_context` and the
-  names, credentials and OIDs around it, and not `gss_init_sec_context`.
-  Everything on TrueNAS that initiates does so through other stacks, and an
-  acceptor that cannot initiate has less to review.
-- `AcceptorCred` acquires from a key table through the `gssapi_ext.h`
-  credential store, with `gss_acquire_cred_from` and a `keytab` element, for
-  every mechanism that the glue offers (`truenas_gssapi/src/cred.rs`). One
-  credential serves a `Negotiate` endpoint whichever way a peer arrives.
-- `Acceptor` is the accept-side context as a step loop
-  (`truenas_gssapi/src/accept.rs`). It feeds the initiator's token, sends
-  back any token that the step yields and stops when the context completes.
-- Kerberos completes in one step and SPNEGO across an extra leg, through the
-  same loop.
-- `OwningAcceptor` runs the same loop over a credential of its own, so it is
-  `Send`, moves to the thread that accepts, and can be kept for a second leg.
-- `Context` is the established context taken out of an acceptor that
-  completed (`truenas_gssapi/src/context.rs`). It owns itself, so it
-  outlives the credential.
-- `Context` binds `gss_get_mic`, `gss_verify_mic`, `gss_wrap`, `gss_unwrap`
-  and `gss_context_time`, each under the mechanism's default quality of
-  protection.
-- The per-message calls take `&mut self` because the library advances the
-  context's own sequence state in each.
-- `Context` is `Send` and not `Sync`, so one thread serves a context at a
-  time.
-- The lifetime that a context reports is the one that the initiator's ticket
-  bounds.
-- The calls that give a buffer back copy once.
-- `get_mic_into` appends a checksum to a buffer of the caller's, and
-  `get_mic_within` appends the checksum of bytes already in that buffer.
-- `wrap_lengths` and `wrap_in_place` seal a message where it stands, with the
-  header, padding and trailer written around it.
-- `unwrap_in_place` opens a token inside itself and says where the message
-  lies.
-- These calls go through the library's IOV calls, so a consumer that protects
-  large messages copies nothing.
-- The tokens made in place are the tokens that `gss_wrap` makes. The live
-  suite holds them to the initiator's plain calls in both directions.
-- Identity comes from the mechanism and never from a claim. The authenticated
-  name is whatever the ticket proves.
-- `Name::localname` maps a name to a Unix account through the mechanism's own
-  rules with `gss_localname`, which for Kerberos honours `auth_to_local`
-  (`truenas_gssapi/src/name.rs`).
-- An unmappable name is an error and not a guess.
-- `Name` also imports, displays, canonicalizes, exports (RFC 2743 §3.2) and
-  compares.
-- Comparison and mapping are the library's, so name equivalence is never
-  reimplemented here.
-- `Error` carries the raw major and minor status and renders both with
-  `gss_display_status`, captured under the mechanism that produced the minor
-  status (`truenas_gssapi/src/error.rs`).
-- The routine field classifies as `RoutineError` with the `GSS_S_` names of
-  the C bindings.
-- `Oid` holds the BER arc octets, written out from the RFCs that assign them
-  (`truenas_gssapi/src/oid.rs`). A test pins each against the OID that the
-  linked library exports for the same identifier.
-- `truenas_gssapi/tests/gssapi.rs` is hermetic. It exercises the surface
-  whose outcome is fixed without a KDC, such as names, OIDs, errors, an empty
-  credential store and a garbage token.
-- `truenas_gssapi/tests/negotiate.rs` runs the real exchange. `truenas_krb5`
-  stands up a throwaway KDC and a service key table. A minimal initiator
-  local to the test then drives this crate's acceptor to completion over both
-  Kerberos and SPNEGO and maps the result to a local account.
-- That initiator is the one place where `gss_init_sec_context` is bound.
-- The initiator also binds its own per-message calls. The context taken out
-  of each exchange signs, checks, seals and opens messages with that
-  initiator in both directions.
-- A checksum or a token damaged on the way must be refused.
-- `negotiate.rs` skips without the MIT KDC tools, and
-  `TRUENAS_GSSAPI_REQUIRE_KDC=1` makes the skip a failure.
-- The crate knows the GSSAPI accept side and nothing above it. The HTTP
-  `Negotiate` framing, the account lookup and what a mapped identity may do
-  belong to the consumer.
 
 ### `truenas_jsonrpc`
 
@@ -711,19 +580,14 @@ Do not change these without a new reason.
   reported as possibly lost and is not one.
 - `--trace-children=yes` follows a suite's re-executed children. The NSS
   fan-out suite drives the module registry only there.
-- The Kerberos suites re-execute the test binary as a child, so
-  `--trace-children=yes` already covers the in-crate code that runs there.
-- `cc`, `python3`, the KDC daemon and its admin tools are skipped under
-  memcheck because they are not under test and are not memcheck-clean. The
-  crates under test drive them only as child processes.
+- `cc` and `python3` are skipped under memcheck because they are not under
+  test and are not memcheck-clean. The crates under test drive them only as
+  child processes.
 - The memcheck run needs `--keep-debuginfo=yes` because libpam unloads each
   module before the process ends.
 - `truenas_chrony` has no FFI boundary, so the memcheck run leaves it out.
 - `valgrind.supp` suppresses leaks inside a bound system library on a path
   that the binding cannot release.
-- `valgrind.supp` holds one entry today, because MIT libgssapi_krb5 abandons
-  the principal that it builds while it acquires a credential that then
-  fails.
 - Each entry is scoped to the allocating library frame, so a leak in this
   workspace's own code cannot match one.
 - A leak in a bound library on a path that the crate can release is the
@@ -777,7 +641,6 @@ TRUENAS_MDB_REQUIRE_PYTHON=1 TRUENAS_PAM_REQUIRE_MODULES=1 \
     TRUENAS_NSS_REQUIRE_CC=1 TRUENAS_NSS_REQUIRE_SYSTEM=1 \
     TRUENAS_NSS_REQUIRE_NAMESPACE=1 \
     TRUENAS_KTLS_REQUIRE_SYSTEM=1 \
-    TRUENAS_KRB5_REQUIRE_KDC=1 TRUENAS_GSSAPI_REQUIRE_KDC=1 \
     TRUENAS_CHRONY_REQUIRE_CHRONYD=1 TRUENAS_CHRONY_REQUIRE_ROOT=1 \
     TRUENAS_THREAD_REQUIRE_ROOT=1 \
     cargo test --workspace
@@ -788,29 +651,24 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="valgrind --error-exitcode=99 \
     --keep-debuginfo=yes --quiet \
     --suppressions=$PWD/valgrind.supp \
     --trace-children=yes \
-    --trace-children-skip=*/cc,*/python3*,*/krb5kdc,*/kadmin.local,*/kdb5_util,*/kinit" \
+    --trace-children-skip=*/cc,*/python3*" \
     TRUENAS_MDB_REQUIRE_PYTHON=1 TRUENAS_PAM_REQUIRE_MODULES=1 \
     TRUENAS_NSS_REQUIRE_CC=1 TRUENAS_NSS_REQUIRE_SYSTEM=1 \
     TRUENAS_NSS_REQUIRE_NAMESPACE=1 \
     TRUENAS_KTLS_REQUIRE_SYSTEM=1 \
-    TRUENAS_KRB5_REQUIRE_KDC=1 TRUENAS_GSSAPI_REQUIRE_KDC=1 \
     TRUENAS_THREAD_REQUIRE_ROOT=1 \
     cargo test --workspace --exclude truenas_chrony
 ```
 
-- Building needs `libkrb5-dev`, `liblmdb-dev`, `libpam0g-dev` and
-  `libssl-dev`.
+- Building needs `liblmdb-dev`, `libpam0g-dev` and `libssl-dev`.
 - The interop suite needs `python3-lmdb`, and the PAM suites need
   `libpam-modules`.
 - The NSS fixture suites need a C compiler (`cc`).
-- The Kerberos KDC-backed suites need the MIT KDC tools (`krb5-kdc`,
-  `krb5-admin-server`, `krb5-user`).
 - The chrony suite needs `chrony` 4.6.1 or later built with NTS, `openssl`
   and `libfaketime`. Its packaged scenario needs root and the package's
   `_chrony` user.
 - The memcheck run needs `valgrind`.
-- CI runs every step. `TRUENAS_KTLS_REQUIRE_SYSTEM` is the one gate that CI
-  cannot set, because the stock runners' OpenSSL is built without kTLS and
-  engagement cannot happen there.
-- Run the battery on a host whose kernel and libssl can engage, where the
-  `TRUENAS_KTLS_REQUIRE_SYSTEM` gate is required.
+- The kTLS cases need OpenSSL 3.2 or later and the kernel's `tls` module
+  loaded. The kernel loads it on demand only for a caller with
+  `CAP_NET_ADMIN`.
+- CI runs every step.

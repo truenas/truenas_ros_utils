@@ -24,7 +24,8 @@ env:
 jobs:
   check:
     name: build + test (stable)
-    runs-on: ubuntu-latest
+    # The kTLS cases need OpenSSL 3.2 or later, which Ubuntu 26.04 ships.
+    runs-on: ubuntu-26.04
     steps:
     - uses: actions/checkout@v4
 
@@ -33,22 +34,17 @@ jobs:
     # links the system liblmdb0 — `pip install lmdb` bundles its own copy and
     # would test something else. libpam0g-dev links truenas_pam, and
     # libpam-modules supplies the modules its service files name. libssl-dev
-    # links truenas_ktls. libkrb5-dev links truenas_krb5 and truenas_gssapi;
-    # the MIT KDC tools (krb5-kdc, krb5-admin-server, krb5-user) back their
-    # KDC-dependent suites, which stand a throwaway realm up in a tempdir.
-    # valgrind backs the memcheck step below. truenas_nss needs nothing here:
-    # its fixture suites use the runner's C compiler, and the system module
-    # its smoke tests load, libnss_files.so.2, ships in libc6.
+    # links truenas_ktls. valgrind backs the memcheck step below. truenas_nss
+    # needs nothing here: its fixture suites use the runner's C compiler, and
+    # the system module its smoke tests load, libnss_files.so.2, ships in libc6.
     - name: Install system dependencies
       run: |
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
           liblmdb-dev python3-lmdb libpam0g-dev libpam-modules libssl-dev \
-          libkrb5-dev krb5-kdc krb5-admin-server krb5-user \
           pkg-config valgrind
         python3 -c "import lmdb; print('py-lmdb', lmdb.__version__, 'liblmdb', lmdb.version())"
-        dpkg-query -W libpam0g-dev libpam-modules libssl-dev libkrb5-dev
-        krb5-config --version
+        dpkg-query -W libpam0g-dev libpam-modules libssl-dev
         valgrind --version
 
     - name: Install Rust toolchain
@@ -76,6 +72,18 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         fi
 
+    # The kernel loads the tls module on demand only for a caller with
+    # CAP_NET_ADMIN, which the tests lack.
+    - name: Load the kernel TLS module
+      run: |
+        sudo modprobe tls
+        ulp=$(cat /proc/sys/net/ipv4/tcp_available_ulp)
+        if ! grep -qw tls /proc/sys/net/ipv4/tcp_available_ulp; then
+          echo "::error::the tls ULP is not registered (ulp='$ulp')"
+          exit 1
+        fi
+        echo "tcp_available_ulp='$ulp' $(openssl version)"
+
     - name: rustfmt
       run: cargo fmt --all --check
 
@@ -91,13 +99,6 @@ jobs:
     # silently as green — the runner guarantees all are present, so require
     # them and let a skip be a failure.
     #
-    # TRUENAS_KTLS_REQUIRE_SYSTEM is deliberately absent: the runner's kernel
-    # has the tls upper-layer protocol, but its OpenSSL is built without kTLS
-    # support, so an engagement can never happen here. truenas_ktls's
-    # engagement cases skip themselves on that probe; the rest of its suite
-    # still runs. Hosts whose libssl can engage run the full battery with the
-    # gate required.
-    #
     # truenas_chrony runs in the `chrony` job: the runner's chronyd 4.5 is
     # below its floor.
     - name: test
@@ -108,8 +109,7 @@ jobs:
         TRUENAS_NSS_REQUIRE_CC: "1"
         TRUENAS_NSS_REQUIRE_SYSTEM: "1"
         TRUENAS_NSS_REQUIRE_NAMESPACE: "1"
-        TRUENAS_KRB5_REQUIRE_KDC: "1"
-        TRUENAS_GSSAPI_REQUIRE_KDC: "1"
+        TRUENAS_KTLS_REQUIRE_SYSTEM: "1"
 
     # `truenas_xdr`'s `derive` feature is on by default; prove the codec still
     # builds and passes without the proc-macro crate.
@@ -119,15 +119,12 @@ jobs:
     # Correctness at an FFI boundary is a memory-safety property, so the suites
     # run again under memcheck. Only `definite` leaks count as errors: the
     # environment pool is a process-lifetime static, which memcheck reports as
-    # possibly lost. `--suppressions` covers one libgssapi-internal leak on a
-    # failed credential acquisition, scoped to the library frame.
-    # `--keep-debuginfo=yes` is for truenas_pam: libpam unloads each module at
-    # the end of a transaction, and a report from inside one would otherwise
-    # have no symbols left to name. `--trace-children=yes` follows the
-    # re-executed children the NSS fan-out and the Kerberos suites drive, while
-    # cc, python3, and the MIT KDC tools are skipped: they are not under test
-    # and are not memcheck-clean. truenas_chrony has no FFI boundary and is
-    # left out.
+    # possibly lost. `--keep-debuginfo=yes` is for truenas_pam: libpam unloads
+    # each module at the end of a transaction, and a report from inside one
+    # would otherwise have no symbols left to name. `--trace-children=yes`
+    # follows the re-executed children that the NSS fan-out suite drives. cc
+    # and python3 are skipped because they are not under test and are not
+    # memcheck-clean. truenas_chrony has no FFI boundary and is left out.
     - name: valgrind
       run: cargo test --workspace --locked --exclude truenas_chrony
       env:
@@ -136,14 +133,13 @@ jobs:
           --errors-for-leak-kinds=definite --keep-debuginfo=yes --quiet
           --suppressions=${{ github.workspace }}/valgrind.supp
           --trace-children=yes
-          --trace-children-skip=*/cc,*/python3*,*/krb5kdc,*/kadmin.local,*/kdb5_util,*/kinit
+          --trace-children-skip=*/cc,*/python3*
         TRUENAS_MDB_REQUIRE_PYTHON: "1"
         TRUENAS_PAM_REQUIRE_MODULES: "1"
         TRUENAS_NSS_REQUIRE_CC: "1"
         TRUENAS_NSS_REQUIRE_SYSTEM: "1"
         TRUENAS_NSS_REQUIRE_NAMESPACE: "1"
-        TRUENAS_KRB5_REQUIRE_KDC: "1"
-        TRUENAS_GSSAPI_REQUIRE_KDC: "1"
+        TRUENAS_KTLS_REQUIRE_SYSTEM: "1"
 
     - name: docs
       run: cargo doc --workspace --no-deps --locked
@@ -155,7 +151,7 @@ jobs:
   # rather than something that happens when a newer feature is used by accident.
   msrv:
     name: build + test (MSRV 1.100.1)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
     - uses: actions/checkout@v4
 
@@ -164,7 +160,6 @@ jobs:
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
           liblmdb-dev python3-lmdb libpam0g-dev libpam-modules libssl-dev \
-          libkrb5-dev krb5-kdc krb5-admin-server krb5-user \
           pkg-config
 
     - name: Install Rust toolchain
@@ -191,6 +186,17 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         fi
 
+    # As in the check job, for the kTLS cases.
+    - name: Load the kernel TLS module
+      run: |
+        sudo modprobe tls
+        ulp=$(cat /proc/sys/net/ipv4/tcp_available_ulp)
+        if ! grep -qw tls /proc/sys/net/ipv4/tcp_available_ulp; then
+          echo "::error::the tls ULP is not registered (ulp='$ulp')"
+          exit 1
+        fi
+        echo "tcp_available_ulp='$ulp' $(openssl version)"
+
     - name: build
       run: cargo build --workspace --all-targets --locked
 
@@ -203,8 +209,7 @@ jobs:
         TRUENAS_NSS_REQUIRE_CC: "1"
         TRUENAS_NSS_REQUIRE_SYSTEM: "1"
         TRUENAS_NSS_REQUIRE_NAMESPACE: "1"
-        TRUENAS_KRB5_REQUIRE_KDC: "1"
-        TRUENAS_GSSAPI_REQUIRE_KDC: "1"
+        TRUENAS_KTLS_REQUIRE_SYSTEM: "1"
 
   # truenas_chrony against Debian trixie's chrony 4.6.1, the crate's floor,
   # with openssl and libfaketime for its live suite, as root for the

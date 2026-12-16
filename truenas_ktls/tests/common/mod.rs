@@ -66,6 +66,11 @@ pub fn cert_pair(dir: &Path, cn: &str) -> (PathBuf, PathBuf) {
 /// the peer that proves the crate's side of the wire is real TLS.
 /// Verification is off — the certificates are self-signed, and a case
 /// asserting about them reads the peer certificate directly.
+///
+/// A case hands the stream back from its client thread and drops it only
+/// after the server's accept has returned. A TLS 1.3 server installs its
+/// keys after its last handshake flight, and the kernel attaches TLS only
+/// to an established socket.
 pub fn connect(stream: TcpStream, sni: Option<&str>) -> SslStream<TcpStream> {
     let mut builder = SslConnector::builder(SslMethod::tls_client()).unwrap();
     builder.set_verify(SslVerifyMode::NONE);
@@ -173,7 +178,7 @@ pub fn engaged() -> Option<()> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let client = std::thread::spawn(move || {
-            connect(TcpStream::connect(addr).unwrap(), None);
+            connect(TcpStream::connect(addr).unwrap(), None)
         });
         let (conn, _) = listener.accept().unwrap();
         let result = {
