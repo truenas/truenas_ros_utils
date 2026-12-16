@@ -63,11 +63,12 @@
 //! # Requirements
 //!
 //! Building needs `libssl-dev`. Engaging a connection needs a kernel
-//! with the `tls` upper-layer protocol and a libssl (3.0 or later) built
-//! with kTLS support; where either is absent the handshake completes and
-//! [`Acceptor::accept`] refuses the connection as
-//! [`Error::NotEngaged`] — plaintext never passes for TLS. Checked
-//! against OpenSSL 3.5.
+//! with the `tls` upper-layer protocol and a libssl built with kTLS
+//! support, 3.2 or later for TLS 1.3. The kernel loads the `tls` module
+//! on demand only for a caller with `CAP_NET_ADMIN`. Where engagement
+//! fails the handshake completes and [`Acceptor::accept`] refuses the
+//! connection as [`Error::NotEngaged`], so plaintext never passes for
+//! TLS. Checked against OpenSSL 3.5.
 
 mod acceptor;
 mod error;

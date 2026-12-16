@@ -146,7 +146,7 @@ fn the_floor_admits_its_version_and_above() {
 
     let strict = acceptor.clone().with_min_version(TlsVersion::Tls13);
     let client = std::thread::spawn(move || {
-        common::connect(TcpStream::connect(addr).unwrap(), None);
+        common::connect(TcpStream::connect(addr).unwrap(), None)
     });
     let (conn, _) = listener.accept().unwrap();
     assert_eq!(strict.accept(conn.as_fd()).unwrap().version, "TLSv1.3");
@@ -258,7 +258,7 @@ fn an_accepted_socket_carries_kernel_crypto() {
 
     // A client that sends no server name yields none.
     let client = std::thread::spawn(move || {
-        common::connect(TcpStream::connect(addr).unwrap(), None);
+        common::connect(TcpStream::connect(addr).unwrap(), None)
     });
     let (conn, _) = listener.accept().unwrap();
     let handshake = acceptor.accept(conn.as_fd()).unwrap();
@@ -302,7 +302,7 @@ fn zero_copy_receive_can_be_declined() {
     let addr = listener.local_addr().unwrap();
 
     let client = std::thread::spawn(move || {
-        common::connect(TcpStream::connect(addr).unwrap(), None);
+        common::connect(TcpStream::connect(addr).unwrap(), None)
     });
     let (conn, _) = listener.accept().unwrap();
     let handshake = acceptor.accept(conn.as_fd()).unwrap();
@@ -375,12 +375,11 @@ fn rotation_swaps_certificates_without_tearing() {
 
     let serve = |acceptor: &Acceptor| {
         let client = std::thread::spawn(move || {
-            let tls = common::connect(TcpStream::connect(addr).unwrap(), None);
-            common::peer_cn(&tls)
+            common::connect(TcpStream::connect(addr).unwrap(), None)
         });
         let (conn, _) = listener.accept().unwrap();
         acceptor.accept(conn.as_fd()).unwrap();
-        client.join().unwrap()
+        common::peer_cn(&client.join().unwrap())
     };
 
     assert_eq!(serve(&old), "old-cert");
