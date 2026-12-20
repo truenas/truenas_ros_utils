@@ -11,6 +11,9 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use truenas_mdb::{Db, Env, EnvFlags, EnvOptions, Error, Iter, MdbCode, Stat};
 
@@ -879,6 +882,113 @@ fn a_failed_read_leaves_no_reader_slot_behind() {
         assert!(db.get("").is_err());
     }
     assert!(db.get("absent").unwrap().is_none());
+}
+
+// --- resizing the map ----------------------------------------------------
+
+/// Would catch a resize that does not reach LMDB, so the write that filled the
+/// map still fails.
+#[test]
+fn a_resize_lets_a_full_environment_take_the_write() {
+    let (_dir, env) = scratch_env(EnvOptions {
+        map_size: 64 * 1024,
+        ..SMALL
+    });
+    let db = Db::create(&env, "state").unwrap();
+    let value = vec![0xabu8; 4096];
+    let full = (0..64u32)
+        .find(|i| db.put(i.to_be_bytes(), &value).is_err())
+        .expect("64 KiB cannot hold 256 KiB");
+
+    assert_eq!(env.set_map_size(1 << 20).unwrap(), 1 << 20);
+    db.put(full.to_be_bytes(), &value).unwrap();
+    assert_eq!(env.info().unwrap().map_size, 1 << 20);
+    assert_eq!(
+        db.get(0u32.to_be_bytes()).unwrap().as_deref(),
+        Some(&value[..])
+    );
+}
+
+/// `lmdb.h` raises a size below the space the data takes to that space. Would
+/// catch a resize that reports the size asked for instead.
+#[test]
+fn a_resize_reports_the_size_in_effect() {
+    let (_dir, env, db) = scratch();
+    for i in 0..64u32 {
+        db.put(i.to_be_bytes(), vec![0u8; 4096]).unwrap();
+    }
+    let page = db.stat().unwrap().page_size as usize;
+    let used = (env.info().unwrap().last_page + 1) * page;
+
+    assert_eq!(env.set_map_size(page).unwrap(), used);
+    assert_eq!(env.info().unwrap().map_size, used);
+}
+
+/// Would catch a resize that replaces the map under a transaction that another
+/// thread holds open.
+#[test]
+fn a_resize_waits_for_an_open_transaction() {
+    let (_dir, env, db) = scratch();
+    db.put("k", "v").unwrap();
+    let ended = Arc::new(AtomicBool::new(false));
+    let (begun, wait) = mpsc::channel();
+    let reader = std::thread::spawn({
+        let (env, db, ended) = (env.clone(), db.clone(), Arc::clone(&ended));
+        move || {
+            env.read(|txn| {
+                let value = txn.get(&db, "k")?;
+                begun.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(value, Some(&b"v"[..]));
+                ended.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        }
+    });
+    wait.recv().unwrap();
+
+    env.set_map_size(2 << 20).unwrap();
+    assert!(ended.load(Ordering::SeqCst));
+    reader.join().unwrap();
+}
+
+/// Would catch a resize that waits for the calling thread's own transaction,
+/// which never ends.
+#[test]
+fn a_resize_refuses_the_thread_holding_a_transaction() {
+    let (_dir, env, _db) = scratch();
+    env.read(|_| {
+        assert_eq!(
+            env.set_map_size(2 << 20).unwrap_err(),
+            Error::Os(libc::EDEADLK)
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(env.set_map_size(2 << 20).unwrap(), 2 << 20);
+}
+
+/// No address space holds a map of 2^62 bytes, so LMDB unmaps the old map and
+/// fails to make the new one. Would catch a transaction, an `info` or a second
+/// resize reaching the missing map, and a broken state outliving the handles.
+#[test]
+fn a_resize_that_cannot_map_leaves_the_environment_refusing() {
+    let (dir, env, db) = scratch();
+    db.put("k", "v").unwrap();
+
+    let failed = env.set_map_size(1 << 62).unwrap_err();
+    assert!(matches!(failed, Error::Os(_)), "{failed:?}");
+    let broken = Error::Mdb(MdbCode::Panic);
+    assert_eq!(db.get("k").unwrap_err(), broken);
+    assert_eq!(env.read(|_| Ok(())).unwrap_err(), broken);
+    assert_eq!(env.info().unwrap_err(), broken);
+    assert_eq!(env.set_map_size(2 << 20).unwrap_err(), broken);
+
+    drop((db, env));
+    let env = Env::open_with(dir.path().join("env"), &SMALL).unwrap();
+    let db = Db::open(&env, "state").unwrap();
+    assert_eq!(db.get("k").unwrap().as_deref(), Some(&b"v"[..]));
 }
 
 // --- durability and concurrency -----------------------------------------

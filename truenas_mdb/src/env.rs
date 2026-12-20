@@ -28,6 +28,7 @@
 
 use crate::error::{Result, check};
 use crate::ffi::*;
+use crate::gate::Gate;
 use crate::transaction::{ReadTxn, WriteTxn};
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -110,7 +111,8 @@ pub struct EnvOptions {
     /// at least the committed data size). So an undersized process still opens
     /// and reads, then hits [`MdbCode::MapFull`] early, or
     /// [`MdbCode::MapResized`] when another process grows past its map. Costs
-    /// address space, not memory.
+    /// address space, not memory. [`Env::set_map_size`] changes it on an open
+    /// environment.
     ///
     /// [`MdbCode::MapResized`]: crate::MdbCode::MapResized
     /// [`MdbCode::MapFull`]: crate::MdbCode::MapFull
@@ -162,9 +164,26 @@ struct SlotState {
     env: *mut MDB_env,
     /// Live [`Env`]s sharing it.
     refcnt: usize,
-    /// Serializes `mdb_dbi_open` on this environment; fresh per open,
-    /// since it belongs to the handle's generation.
-    dbi_lock: Arc<Mutex<()>>,
+    /// Fresh per open, since it belongs to the handle's generation.
+    generation: Arc<Generation>,
+}
+
+/// What one open of an environment shares among its handles.
+struct Generation {
+    /// Serializes `mdb_dbi_open`, which `lmdb.h` forbids running in concurrent
+    /// transactions in one process.
+    dbi_lock: Mutex<()>,
+    /// The generation's transactions, for [`Env::set_map_size`].
+    gate: Gate,
+}
+
+impl Generation {
+    fn new() -> Arc<Generation> {
+        Arc::new(Generation {
+            dbi_lock: Mutex::new(()),
+            gate: Gate::new(),
+        })
+    }
 }
 
 // SAFETY: the handle is created and closed only under the slot mutex, is never
@@ -191,7 +210,7 @@ fn path_slot(key: &Path) -> Arc<PathSlot> {
                 state: Mutex::new(SlotState {
                     env: ptr::null_mut(),
                     refcnt: 0,
-                    dbi_lock: Arc::new(Mutex::new(())),
+                    generation: Generation::new(),
                 }),
             });
             pool.insert(key.to_path_buf(), Arc::clone(&slot));
@@ -223,9 +242,7 @@ pub struct Env {
     /// The pooled handle, valid while this `Env` lives: the refcount it
     /// carries keeps the slot's environment open.
     env: *mut MDB_env,
-    /// Serializes `mdb_dbi_open`, which `lmdb.h` forbids running in concurrent
-    /// transactions in one process.
-    dbi_lock: Arc<Mutex<()>>,
+    generation: Arc<Generation>,
 }
 
 // SAFETY: an MDB_env may be used from any thread (LMDB serializes writers
@@ -265,13 +282,13 @@ impl Env {
         if !state.env.is_null() {
             state.refcnt += 1;
             let env = state.env;
-            let dbi_lock = Arc::clone(&state.dbi_lock);
+            let generation = Arc::clone(&state.generation);
             drop(state);
             return Ok(Env {
                 key,
                 slot,
                 env,
-                dbi_lock,
+                generation,
             });
         }
 
@@ -309,16 +326,16 @@ impl Env {
             return Err(e);
         }
 
-        let dbi_lock = Arc::new(Mutex::new(()));
+        let generation = Generation::new();
         state.env = env;
         state.refcnt = 1;
-        state.dbi_lock = Arc::clone(&dbi_lock);
+        state.generation = Arc::clone(&generation);
         drop(state);
         Ok(Env {
             key,
             slot,
             env,
-            dbi_lock,
+            generation,
         })
     }
 
@@ -403,6 +420,15 @@ impl Env {
     /// The environment's map size, last page, last transaction id and reader
     /// slots.
     pub fn info(&self) -> Result<EnvInfo> {
+        // LMDB reads the meta pages through the map.
+        let entry = self.generation.gate.enter()?;
+        let info = self.info_in_gate();
+        self.generation.gate.leave(entry);
+        info
+    }
+
+    /// [`info`](Self::info), where the caller keeps the map in place.
+    fn info_in_gate(&self) -> Result<EnvInfo> {
         let mut info = MDB_envinfo::default();
         // SAFETY: a live `Env` keeps the environment open; `info` is an
         // out-param LMDB fills.
@@ -413,6 +439,43 @@ impl Env {
             last_txn_id: info.me_last_txnid,
             max_readers: info.me_maxreaders,
             readers: info.me_numreaders,
+        })
+    }
+
+    /// Set the size of the memory map, and so the ceiling on the database, of
+    /// the open environment, and return the size now in effect.
+    ///
+    /// LMDB raises a size below the space the data already takes to that
+    /// space. A size of `0` adopts the size another process grew the
+    /// environment to ([`MdbCode::MapResized`]). A larger size reaches other
+    /// processes with this process's next commit.
+    ///
+    /// LMDB replaces the map, so no transaction on the environment may be open
+    /// in this process meanwhile. This waits for every one that is, including
+    /// the one a live [`Iter`] holds, and holds back every one that begins
+    /// before it returns. It fails with `EDEADLK` when the calling thread
+    /// holds one itself.
+    ///
+    /// It fails with the `errno` of `membarrier(2)`, before anything changes,
+    /// where the kernel cannot run a barrier on every thread of the process.
+    ///
+    /// When the new map cannot be made, the error is returned and the
+    /// environment is left without a map. Every later transaction on it and
+    /// every later resize then fails with [`MdbCode::Panic`] until the last
+    /// handle is dropped and the path is opened again.
+    ///
+    /// [`Iter`]: crate::Iter
+    /// [`MdbCode::MapResized`]: crate::MdbCode::MapResized
+    /// [`MdbCode::Panic`]: crate::MdbCode::Panic
+    pub fn set_map_size(&self, size: usize) -> Result<usize> {
+        if crate::txn::holds(self.gate()) {
+            return Err(crate::Error::Os(libc::EDEADLK));
+        }
+        self.generation.gate.exclusive(|| {
+            // SAFETY: a live `Env` keeps the environment open, and the gate
+            // keeps every transaction of this process out of it.
+            check(unsafe { mdb_env_set_mapsize(self.env, size) })?;
+            Ok(self.info_in_gate()?.map_size)
         })
     }
 
@@ -440,8 +503,15 @@ impl Env {
         self.env
     }
 
+    pub(crate) fn gate(&self) -> &Gate {
+        &self.generation.gate
+    }
+
     pub(crate) fn lock_dbi(&self) -> MutexGuard<'_, ()> {
-        self.dbi_lock.lock().unwrap_or_else(|e| e.into_inner())
+        self.generation
+            .dbi_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -454,7 +524,7 @@ impl Clone for Env {
             key: self.key.clone(),
             slot: Arc::clone(&self.slot),
             env: self.env,
-            dbi_lock: Arc::clone(&self.dbi_lock),
+            generation: Arc::clone(&self.generation),
         }
     }
 }

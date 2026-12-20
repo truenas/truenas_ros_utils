@@ -100,7 +100,10 @@ pub enum MdbCode {
     PageNotFound = ffi::MDB_PAGE_NOTFOUND,
     /// A page was the wrong type; the database is damaged.
     Corrupted = ffi::MDB_CORRUPTED,
-    /// Fatal environment error. Close and reopen the environment.
+    /// Fatal environment error. Close and reopen the environment. Also what
+    /// every transaction returns once
+    /// [`Env::set_map_size`](crate::Env::set_map_size) has left the
+    /// environment without a map.
     Panic = ffi::MDB_PANIC,
     /// On-disk format does not match this build of LMDB.
     VersionMismatch = ffi::MDB_VERSION_MISMATCH,
@@ -126,10 +129,9 @@ pub enum MdbCode {
     PageFull = ffi::MDB_PAGE_FULL,
     /// Another process grew the database past this process's `map_size`.
     ///
-    /// A handle that hits this keeps returning it: resizing an open
-    /// environment (`mdb_env_set_mapsize`) is not offered. Recovery is to
-    /// drop every [`Env`](crate::Env) handle to the path, closing it, then
-    /// reopen — which adopts the larger size.
+    /// A handle that hits this keeps returning it until
+    /// [`Env::set_map_size`](crate::Env::set_map_size)`(0)` adopts the larger
+    /// size.
     MapResized = ffi::MDB_MAP_RESIZED,
     /// Operation and database incompatible, or database flags changed.
     Incompatible = ffi::MDB_INCOMPATIBLE,

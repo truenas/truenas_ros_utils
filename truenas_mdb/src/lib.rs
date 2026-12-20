@@ -122,6 +122,7 @@ mod db;
 mod env;
 mod error;
 mod ffi;
+mod gate;
 mod iter;
 mod transaction;
 mod txn;
