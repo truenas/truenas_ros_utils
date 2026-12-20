@@ -246,6 +246,22 @@ Do not change these without a new reason.
   place.
 - There is one environment per path per process, reference counted through
   the pool in `truenas_mdb/src/env.rs`.
+- `Env::set_map_size` replaces LMDB's map, which `lmdb.h` allows only while no
+  transaction in the process is open. Each transaction records its
+  environment's gate in a record of its own thread
+  (`truenas_mdb/src/gate.rs`), and a resize closes the gate and waits until no
+  thread names it.
+- A transaction orders its record before its read of the gate with a compiler
+  fence alone, and a resize runs `membarrier(2)` before it reads the records.
+  Beginning and ending a read transaction then takes no locked instruction.
+- `TxnGuard` stays three words, which a compile-time assertion holds. A larger
+  guard is copied out of `TxnGuard::begin` with loads that each span two of its
+  stores, and every transaction stalls on them.
+- A gate holds no state per thread, so an environment costs the same however
+  many threads read it. Thread records are never freed, and a new thread takes
+  the record of one that exited.
+- LMDB leaves an environment without a map when a resize cannot make the new
+  one, so every later transaction on it fails with `MdbCode::Panic`.
 - An environment directory is trusted like the process's own memory because
   LMDB dereferences the mapped pages and a value's length is data on them.
   Only an environment that this process controls may be opened.

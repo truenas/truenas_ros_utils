@@ -38,18 +38,19 @@
 use crate::env::Env;
 use crate::error::{Error, Result, check};
 use crate::ffi::*;
+use crate::gate::{Entry, Gate};
 use std::cell::RefCell;
 use std::os::raw::c_void;
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 thread_local! {
-    /// Environments this thread currently holds a transaction on, by handle
-    /// address. Tiny and short-lived: a linear scan beats hashing.
-    static ACTIVE: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// Environments this thread currently holds a transaction on, by their
+    /// gate. Tiny and short-lived: a linear scan beats hashing.
+    static ACTIVE: RefCell<Vec<*const Gate>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Claim this thread's transaction slot for `env`, or fail if it is taken.
-fn claim(env: usize) -> Result<()> {
+fn claim(env: *const Gate) -> Result<()> {
     ACTIVE.with_borrow_mut(|active| {
         if active.contains(&env) {
             // Resource deadlock avoided: proceeding would either self-deadlock
@@ -61,12 +62,17 @@ fn claim(env: usize) -> Result<()> {
     })
 }
 
+/// Whether this thread holds a transaction on `env`.
+pub(crate) fn holds(env: *const Gate) -> bool {
+    ACTIVE.with_borrow(|active| active.contains(&env))
+}
+
 /// Release this thread's transaction slot for `env`.
 ///
 /// Sound only because [`TxnGuard`] holds a raw pointer and is therefore
 /// neither `Send` nor `Sync`: a guard is always dropped on the thread that
 /// claimed the slot, so this never touches another thread's list.
-fn release(env: usize) {
+fn release(env: *const Gate) {
     // `try_with`, because a guard held in thread-local storage is dropped
     // during this thread's teardown, when the list may already be gone.
     // Nothing can claim a slot on a dying thread, so having no list to
@@ -115,16 +121,29 @@ pub(crate) unsafe fn as_slice<'t>(val: &MDB_val) -> &'t [u8] {
 /// A transaction, aborted on drop unless committed, holding this thread's
 /// transaction slot for its environment for as long as it lives.
 pub(crate) struct TxnGuard {
+    /// Null once committed.
     pub(crate) txn: *mut MDB_txn,
-    /// The environment whose slot this guard holds, for [`release`].
-    env: usize,
-    committed: bool,
+    /// The environment's gate, which records this transaction at `entry` and
+    /// names the slot this guard holds, for [`release`].
+    gate: NonNull<Gate>,
+    entry: Entry,
 }
+
+// A larger guard is copied out of `begin` with loads that each span two of its
+// stores, and every transaction stalls on them.
+const _: () = assert!(size_of::<TxnGuard>() == 3 * size_of::<usize>());
 
 impl TxnGuard {
     pub(crate) fn begin(env: &Env, read_only: bool) -> Result<TxnGuard> {
-        let handle = env.ptr() as usize;
-        claim(handle)?;
+        let gate = env.gate();
+        claim(gate)?;
+        let entry = match gate.enter() {
+            Ok(entry) => entry,
+            Err(e) => {
+                release(gate);
+                return Err(e);
+            }
+        };
         let flags = if read_only { MDB_RDONLY } else { 0 };
         let mut txn: *mut MDB_txn = ptr::null_mut();
         // SAFETY: a valid environment, no parent, out-param for the new
@@ -134,37 +153,43 @@ impl TxnGuard {
         });
         if let Err(e) = begun {
             // No guard exists to drop, so hand the slot back here.
-            release(handle);
+            gate.leave(entry);
+            release(gate);
             return Err(e);
         }
         Ok(TxnGuard {
             txn,
-            env: handle,
-            committed: false,
+            gate: NonNull::from(gate),
+            entry,
         })
     }
 
     /// Commit, consuming the guard.
     ///
-    /// `mdb_txn_commit` frees the handle whatever it returns, so the flag is
-    /// set before the call: the transaction must not be aborted afterwards
-    /// even on failure.
+    /// `mdb_txn_commit` frees the handle whatever it returns, so the guard
+    /// forgets it before the call: the transaction must not be aborted
+    /// afterwards even on failure.
     pub(crate) fn commit(mut self) -> Result<()> {
-        self.committed = true;
+        let txn = std::mem::replace(&mut self.txn, ptr::null_mut());
         // SAFETY: a live transaction, finished exactly once here.
-        check(unsafe { mdb_txn_commit(self.txn) })
+        check(unsafe { mdb_txn_commit(txn) })
     }
 }
 
 impl Drop for TxnGuard {
     fn drop(&mut self) {
-        if !self.committed {
+        if !self.txn.is_null() {
             // SAFETY: a live transaction, neither committed nor aborted;
             // abort finishes it exactly once.
             unsafe { mdb_txn_abort(self.txn) };
         }
+        // SAFETY: every holder of a guard keeps the environment it was begun
+        // on alive for longer than the guard, and the environment owns the
+        // gate.
+        let gate = unsafe { self.gate.as_ref() };
+        gate.leave(self.entry);
         // Runs on both paths, since `commit` consumes the guard into a drop.
-        release(self.env);
+        release(gate);
     }
 }
 
