@@ -489,6 +489,8 @@ Do not change these without a new reason.
   gid, groups and effective capabilities.
 - `act_as` makes the system calls itself because the wrappers of glibc change
   every thread.
+- `act_as` refuses a uid or a gid of 4294967295 with EINVAL. The kernel takes
+  that ID for no change and answers 0, so a root thread would stay root.
 - The real and saved IDs stay, so the thread can always become itself again.
 - The kernel clears the effective capabilities when the effective uid leaves
   0 and raises the whole permitted set when the uid comes back
@@ -508,8 +510,8 @@ Do not change these without a new reason.
   see nothing of each other's.
 - An `unshare_fs` that did nothing shows as a umask that reached a thread
   which never set it.
-- The tests of `act_as` need root, and `TRUENAS_THREAD_REQUIRE_ROOT=1` turns
-  their skip into a failure.
+- The tests of `act_as` need root, except the one of an ID of 4294967295.
+  `TRUENAS_THREAD_REQUIRE_ROOT=1` turns their skip into a failure.
 - A child that re-executes the test binary holds the guard to its abort.
 - CI runs the tests of `act_as` as root in a Debian trixie container, plain
   and under memcheck.

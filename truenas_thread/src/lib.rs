@@ -88,8 +88,11 @@ pub fn umask(mask: u32) -> u32 {
 ///
 /// # Errors
 ///
-/// The error of the first system call that failed, after the thread has
-/// been given back what the call changed.
+/// EINVAL for a `uid` or a `gid` of `u32::MAX`, before anything changes.
+/// The kernel takes that ID for no change, so the thread would keep its own.
+///
+/// Otherwise the error of the first system call that failed, after the
+/// thread has been given back what the call changed.
 ///
 /// - EPERM from `setgroups`, `setresgid` or `setresuid` without the
 ///   capability each needs.
@@ -102,6 +105,11 @@ pub fn act_as(
     groups: &[u32],
     caps: u64,
 ) -> io::Result<Acting> {
+    // The kernel answers 0 for this ID and changes nothing, so a root thread
+    // would stay root.
+    if uid == u32::MAX || gid == u32::MAX {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
     let old = cap_get()?;
     let mut acting = Acting {
         euid: raw_id(libc::SYS_geteuid),

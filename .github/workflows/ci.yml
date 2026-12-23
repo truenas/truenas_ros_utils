@@ -251,10 +251,10 @@ jobs:
         TRUENAS_CHRONY_REQUIRE_CHRONYD: "1"
         TRUENAS_CHRONY_REQUIRE_ROOT: "1"
 
-  # The tests of act_as as root, since they need CAP_SETUID and CAP_SETGID,
-  # plain and under memcheck. The jobs above run as a user, so those tests
-  # skip there. The rest of truenas_thread runs there, since the default
-  # seccomp profile of a container refuses unshare(2).
+  # The tests of act_as as root, since all but one need CAP_SETUID and
+  # CAP_SETGID, plain and under memcheck. The jobs above run as a user, so
+  # those tests skip there. The rest of truenas_thread runs there, since the
+  # default seccomp profile of a container refuses unshare(2).
   thread:
     name: truenas_thread (Debian trixie, as root)
     runs-on: ubuntu-latest
