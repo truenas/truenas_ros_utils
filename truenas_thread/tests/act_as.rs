@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 //! The credentials `act_as` gives one thread, and their return. Each test
 //! switches in a thread of its own, which ends with it, and reads what a
-//! thread holds from `/proc/thread-self/status`. The tests need root, and
-//! skip otherwise unless `TRUENAS_THREAD_REQUIRE_ROOT` is set.
+//! thread holds from `/proc/thread-self/status`. All but the test of an ID
+//! that is no ID need root, and skip otherwise unless
+//! `TRUENAS_THREAD_REQUIRE_ROOT` is set.
 
 // The tests take capabilities from a thread's permitted set, which only
 // `capset(2)` itself can do.
@@ -370,6 +371,24 @@ fn a_call_that_fails_gives_back_what_it_changed() {
     assert_eq!(after, before);
     assert_eq!(too_many, Err(Some(libc::EINVAL)));
     assert_eq!(last, before);
+}
+
+/// Catches a uid or a gid of `u32::MAX` that reaches the kernel, which takes
+/// it for no change and leaves a root thread root. As a user, the call
+/// would answer EPERM instead.
+#[test]
+fn an_id_that_is_no_id_is_refused_and_changes_nothing() {
+    for (uid, gid) in [(u32::MAX, GROUP), (USER, u32::MAX)] {
+        let (before, refused, after) = in_thread(move || {
+            let before = held();
+            let refused = act_as(uid, gid, &[GROUP], 0)
+                .map(drop)
+                .map_err(|e| e.raw_os_error());
+            (before, refused, held())
+        });
+        assert_eq!(refused, Err(Some(libc::EINVAL)), "{uid} {gid}");
+        assert_eq!(after, before, "{uid} {gid}");
+    }
 }
 
 /// Catches a guard that goes on when it cannot give back the thread's
