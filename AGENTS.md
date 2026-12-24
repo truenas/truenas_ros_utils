@@ -50,8 +50,8 @@
 - `truenas_siphash/` is SipHash-2-4.
 - `truenas_thread/` keeps the umask and the credentials of the calling thread
   apart from the rest of its process.
-- `truenas_xdr/` is a serde codec for XDR (RFC 4506), and
-  `truenas_xdr_derive/` holds its derive macros.
+- `truenas_xdr/` is an engine for XDR (RFC 4506) with a serde layer over
+  it. `truenas_xdr_derive/` holds the derive macros of that layer.
 - `valgrind.supp` holds the memcheck suppressions.
 - `.github/workflows/ci.yml` runs the build, test, memcheck and docs steps on
   Ubuntu, a build and test at the MSRV, and in Debian trixie containers the
@@ -524,11 +524,21 @@ Do not change these without a new reason.
 - `truenas_xdr/tests/rfc4506.rs` follows the document section by section and
   ends with the worked example of §7, taken from its hex dump.
 - Check any change to encoding or decoding against the standard first.
-- `serde` is a traits-only dependency. The crate implements `Serializer` and
+- `Encoder` and `Decoder` take one call for each item of the standard. They
+  need no serde.
+- The serde layer reaches the wire only through `Encoder` and `Decoder`, so
+  the serde suites check the bytes of both.
+- `serde` is an optional, traits-only dependency behind the `serde` feature.
+  The feature is on by default. The crate implements `Serializer` and
   `Deserializer` and hand-writes its wrapper impls, so it pulls in no
   `serde_derive`.
-- The `derive` feature is the separate `truenas_xdr_derive` crate. The codec
-  builds and passes its tests without it.
+- The `derive` feature is the separate `truenas_xdr_derive` crate. It turns
+  `serde` on. The serde layer builds and passes its tests without it. The
+  engine builds and passes its tests without `serde`.
+- A `Decoder` read that fails consumes nothing, so its position stays at the
+  start of the item that failed.
+- The reads of `Decoder` are `#[inline]` because a caller in another crate
+  would otherwise make a call for every item.
 - Decoding entry points are explicit about the input they expect.
   `from_bytes` consumes it exactly and reports what is left over, and
   `from_prefix` returns the unread tail.
@@ -677,6 +687,7 @@ TRUENAS_MDB_REQUIRE_PYTHON=1 TRUENAS_PAM_REQUIRE_MODULES=1 \
     TRUENAS_CHRONY_REQUIRE_CHRONYD=1 TRUENAS_CHRONY_REQUIRE_ROOT=1 \
     TRUENAS_THREAD_REQUIRE_ROOT=1 \
     cargo test --workspace
+cargo test -p truenas_xdr --no-default-features --features serde
 cargo test -p truenas_xdr --no-default-features
 cargo doc --workspace --no-deps          # must be warning-free
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="valgrind --error-exitcode=99 \

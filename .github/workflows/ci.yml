@@ -111,10 +111,14 @@ jobs:
         TRUENAS_NSS_REQUIRE_NAMESPACE: "1"
         TRUENAS_KTLS_REQUIRE_SYSTEM: "1"
 
-    # `truenas_xdr`'s `derive` feature is on by default; prove the codec still
-    # builds and passes without the proc-macro crate.
+    # `truenas_xdr`'s `serde` and `derive` features are on by default; prove
+    # the serde layer still builds and passes without the proc-macro crate,
+    # and the engine without serde.
     - name: test without default features
-      run: cargo test -p truenas_xdr --no-default-features --locked
+      run: |
+        cargo test -p truenas_xdr --no-default-features --features serde \
+          --locked
+        cargo test -p truenas_xdr --no-default-features --locked
 
     # Correctness at an FFI boundary is a memory-safety property, so the suites
     # run again under memcheck. Only `definite` leaks count as errors: the

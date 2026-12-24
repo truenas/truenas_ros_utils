@@ -1,14 +1,9 @@
 # SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 # SPDX-License-Identifier: MIT
-# `truenas_xdr` — a byte-exact serde codec for XDR (RFC 4506).
-#
-# `serde` is a traits-only dependency: this crate implements `Serializer` and
-# `Deserializer` and hand-writes the wrapper types' impls, so it needs no
-# `serde_derive` of its own.
 [package]
 name = "truenas_xdr"
 version = "0.1.0"
-description = "Byte-exact serde codec for XDR (RFC 4506)"
+description = "Byte-exact codec for XDR (RFC 4506), with a serde layer"
 categories = ["encoding"]
 keywords = ["xdr", "rfc4506", "serde", "codec"]
 edition.workspace = true
@@ -18,61 +13,68 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-serde = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", default-features = false, features = ["std"], optional = true }
 truenas_xdr_derive = { path = "../truenas_xdr_derive", version = "0.1.0", optional = true }
 
 [dev-dependencies]
-# `derive` here only, so the codec itself pulls no `serde_derive`; tests still
-# get `#[derive(Serialize, Deserialize)]` for their fixtures.
+# The library hand-writes its serde impls, so `derive` is for the tests alone.
 serde = { version = "1", features = ["derive"] }
 
 [features]
-default = ["derive"]
-# The `XdrEnum` / `XdrUnion` macros. Opt out with `default-features = false` to
-# drop the proc-macro crate.
-derive = ["dep:truenas_xdr_derive"]
+default = ["serde", "derive"]
+# Adds the serde layer over the engine of `Encoder` and `Decoder`.
+serde = ["dep:serde"]
+# Adds the `XdrEnum` and `XdrUnion` derive macros.
+derive = ["serde", "dep:truenas_xdr_derive"]
 
 [lints]
 workspace = true
 
-# Round-trips, canonical byte vectors, padding, and the error paths.
 [[test]]
 name = "codec"
 path = "tests/codec.rs"
+required-features = ["serde"]
 
-# The derive macros' wire output and their rejection rules.
+[[test]]
+name = "engine"
+path = "tests/engine.rs"
+
 [[test]]
 name = "derive"
 path = "tests/derive.rs"
 required-features = ["derive"]
 
-# Conformance to RFC 4506 section by section, including its worked example.
 [[test]]
 name = "rfc4506"
 path = "tests/rfc4506.rs"
 required-features = ["derive"]
 
-# Decoding that borrows from the input rather than copying.
 [[test]]
 name = "zero_copy"
 path = "tests/zero_copy.rs"
+required-features = ["serde"]
 
-# A declared upper bound holds in both directions and reaches one length.
 [[test]]
 name = "bounded"
 path = "tests/bounded.rs"
+required-features = ["serde"]
 
-# A variable array is borrowed whole and its elements are found again.
 [[test]]
 name = "array_ref"
 path = "tests/array_ref.rs"
+required-features = ["serde"]
 
-# A hostile deeply-nested stream is bounded, not a stack overflow.
+[[test]]
+name = "list_ref"
+path = "tests/list_ref.rs"
+required-features = ["serde"]
+
 [[test]]
 name = "recursion"
 path = "tests/recursion.rs"
+required-features = ["serde"]
 
-# Every target type returns Ok or Err, never a panic, over a hostile corpus.
 [[test]]
 name = "robustness"
 path = "tests/robustness.rs"
+required-features = ["serde"]
