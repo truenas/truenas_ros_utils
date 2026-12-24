@@ -1,13 +1,7 @@
 // SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 // SPDX-License-Identifier: MIT
-//! Hostile-input sweep: for a battery of target types and a corpus of crafted
-//! and pseudo-random byte strings, every decode must return `Ok` or `Err` and
-//! never panic. A panic here — an out-of-range index, a slice past the end, or
-//! an arithmetic overflow under `-C overflow-checks=on` — would be a decoder
-//! fault. Recursive types are covered separately in `recursion.rs`; a stack
-//! overflow is not catchable and would abort the whole binary.
+//! Every decode over a hostile corpus returns `Ok` or `Err` and never panics.
 
-// Fixture fields exist to be decoded into, not read back.
 #![allow(dead_code)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -31,8 +25,6 @@ enum Stock {
     Third { a: i32, b: bool },
 }
 
-/// Feed every input to `from_bytes_with::<T>` in both modes; return the number
-/// of attempts and panic if any decode unwound.
 fn probe<'de, T: Deserialize<'de>>(inputs: &'de [Vec<u8>]) -> u64 {
     let mut n = 0;
     for inp in inputs {
@@ -57,8 +49,6 @@ fn corpus() -> Vec<Vec<u8>> {
         c.push(vec![0u8; n]);
         c.push(vec![0xffu8; n]);
     }
-    // Length prefixes that promise far more than follows, at and around the
-    // u32 boundary — the over-read / over-allocate surface.
     for l in [
         0u32,
         1,
@@ -75,19 +65,14 @@ fn corpus() -> Vec<Vec<u8>> {
         v.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
         c.push(v);
     }
-    // Discriminants (bool/enum/optional) in and out of range, alone and with a
-    // trailing unit.
     for d in [0u32, 1, 2, 3, 9, 0x8000_0000, 0xffff_ffff] {
         c.push(d.to_be_bytes().to_vec());
         let mut v = d.to_be_bytes().to_vec();
         v.extend_from_slice(&[0, 0, 0, 7]);
         c.push(v);
     }
-    // Dirty padding and invalid UTF-8.
     c.push(vec![0, 0, 0, 3, b'a', b'b', b'c', 0xff]);
     c.push(vec![0, 0, 0, 2, 0xff, 0xfe, 0, 0]);
-    // Deterministic pseudo-random strings at several lengths (LCG, so the
-    // corpus is fixed and a failure reproduces).
     let mut s: u64 = 0x9e37_79b9_7f4a_7c15;
     for len in [4usize, 8, 12, 16, 24, 40] {
         for _ in 0..48 {
@@ -102,10 +87,8 @@ fn corpus() -> Vec<Vec<u8>> {
     c
 }
 
-/// A count that promises more elements than the remaining input could hold
-/// must be refused before the element loop. For a zero-size element type
-/// the loop reads no bytes per element, so without the bound a 4-byte
-/// message would drive it through billions of iterations.
+/// This catches a count that is not held to the remaining input before the
+/// element loop.
 #[test]
 fn a_hostile_count_cannot_outrun_the_input() {
     #[derive(Debug, Deserialize)]
@@ -119,7 +102,6 @@ fn a_hostile_count_cannot_outrun_the_input() {
         assert!(matches!(err, truenas_xdr::Error::Eof { .. }), "{err:?}");
     }
 
-    // A count the input holds still decodes, empty included.
     let three: Vec<u32> = from_bytes_with(
         &[0, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0, 8, 0, 0, 0, 9],
         Strictness::Strict,
@@ -175,14 +157,11 @@ fn no_target_type_panics_on_hostile_input() {
     total += probe::<Point>(&inputs);
     total += probe::<Stock>(&inputs);
 
-    // A guard on the guard: the sweep must actually have run.
     assert!(total > 10_000, "sweep too small: {total}");
 }
 
-/// A borrowed array stores no element, so its elements are decoded a second
-/// time when they are read. Whatever array comes out of a hostile input must
-/// then hand back as many elements as it counted, each without an error, and
-/// must encode to the bytes it was read from.
+/// This catches a decoded array that cannot read back each element it counted
+/// or write back the bytes it took.
 #[test]
 fn an_array_that_decodes_from_hostile_input_can_be_read_and_written_back() {
     let inputs = corpus();
@@ -207,6 +186,5 @@ fn an_array_that_decodes_from_hostile_input_can_be_read_and_written_back() {
             arrays += 1;
         }
     }
-    // A guard on the guard. Some inputs must have decoded.
     assert!(arrays > 10, "only {arrays} arrays decoded");
 }

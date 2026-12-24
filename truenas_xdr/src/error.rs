@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 // SPDX-License-Identifier: MIT
-//! [`Error`] and this crate's [`Result`].
 
+#[cfg(feature = "serde")]
 use serde::{de, ser};
 use std::fmt;
 
@@ -14,23 +14,21 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     /// The input ended before a value was complete.
     Eof {
-        /// Further bytes needed.
+        /// The number of further bytes that the value needs.
         need: usize,
     },
-    /// A wire value did not fit the target type, such as an out-of-range
-    /// 32-bit value decoded into an `i16`.
+    /// A wire value was out of range for the target type.
     Range,
-    /// A padding byte was non-zero. [`Strictness::Strict`] only.
+    /// A padding byte was not zero under [`Strictness::Strict`].
     ///
     /// [`Strictness::Strict`]: crate::Strictness::Strict
     NonZeroPadding,
-    /// A decoded string contained a NUL. [`Strictness::Strict`] only.
+    /// A string held a NUL under [`Strictness::Strict`].
     ///
     /// [`Strictness::Strict`]: crate::Strictness::Strict
     EmbeddedNul,
-    /// A boolean or optional-data discriminant was neither 0 nor 1. RFC 4506
-    /// §4.4 defines `bool` as `enum { FALSE = 0, TRUE = 1 }`, and §4.3 makes
-    /// any other value an error. [`Strictness::Strict`] only.
+    /// A boolean or an optional-data discriminant was neither 0 nor 1 under
+    /// [`Strictness::Strict`] (RFC 4506 §4.3, §4.4).
     ///
     /// [`Strictness::Strict`]: crate::Strictness::Strict
     InvalidBool {
@@ -42,23 +40,20 @@ pub enum Error {
     /// Input remained after a value was decoded by
     /// [`from_bytes`](crate::from_bytes).
     TrailingBytes {
-        /// Bytes left unread.
+        /// The number of bytes left unread.
         rest: usize,
     },
-    /// Decoding nested past the configured maximum depth: a recursive or
-    /// deeply nested value long enough to threaten a stack overflow. The bound
-    /// is [`Deserializer::DEFAULT_MAX_DEPTH`] unless raised with
-    /// [`Deserializer::with_max_depth`].
+    /// Decoding nested deeper than [`Deserializer::DEFAULT_MAX_DEPTH`][default]
+    /// or the bound that [`Deserializer::with_max_depth`][with] set.
     ///
-    /// [`Deserializer::DEFAULT_MAX_DEPTH`]: crate::Deserializer::DEFAULT_MAX_DEPTH
-    /// [`Deserializer::with_max_depth`]: crate::Deserializer::with_max_depth
+    /// [default]: crate::Deserializer::DEFAULT_MAX_DEPTH
+    /// [with]: crate::Deserializer::with_max_depth
     RecursionLimit {
         /// The depth bound that was exceeded.
         limit: usize,
     },
-    /// A variable-length value was longer than the bound its type declares.
-    /// RFC 4506 §4.10, §4.11 and §4.13 make a length over the bound an
-    /// error. The bound comes from [`Bounded`](crate::Bounded).
+    /// A variable-length value was longer than the bound that its type
+    /// declares with [`Bounded`](crate::Bounded).
     TooLong {
         /// The length found. It counts bytes for opaque data and strings
         /// and elements for an array.
@@ -66,11 +61,12 @@ pub enum Error {
         /// The bound the length was held to.
         max: usize,
     },
-    /// A construct XDR cannot represent: a map, a sequence of unknown length,
-    /// a length beyond the 32-bit prefix, or a request for self-describing
-    /// decoding.
+    /// A construct that XDR cannot represent, such as a map, a sequence of
+    /// unknown length, a length beyond the 32-bit prefix or a request for
+    /// self-describing decoding.
     Unsupported(&'static str),
-    /// A write to the output failed, carrying the `io::Error`'s message.
+    /// A write to the output failed. The string is the message of the
+    /// `io::Error`.
     Io(String),
     /// A `custom` message from serde.
     Message(String),
@@ -108,12 +104,14 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+#[cfg(feature = "serde")]
 impl ser::Error for Error {
     fn custom<T: fmt::Display>(msg: T) -> Self {
         Error::Message(msg.to_string())
     }
 }
 
+#[cfg(feature = "serde")]
 impl de::Error for Error {
     fn custom<T: fmt::Display>(msg: T) -> Self {
         Error::Message(msg.to_string())
@@ -164,6 +162,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "serde")]
     #[test]
     fn serde_custom_errors_carry_their_message() {
         assert_eq!(

@@ -19,8 +19,9 @@ rust-version.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-# The version is read before the body, so the union derive is not needed.
-truenas_xdr = { path = "../truenas_xdr", version = "0.1.0", default-features = false }
+# The record goes through the serde layer. The version is read before the
+# body, so the union derive is not needed.
+truenas_xdr = { path = "../truenas_xdr", version = "0.1.0", default-features = false, features = ["serde"] }
 
 [lints]
 workspace = true

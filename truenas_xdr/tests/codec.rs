@@ -1,10 +1,6 @@
 // SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 // SPDX-License-Identifier: MIT
-//! Codec tests: canonical byte layouts, round-trips, and the error paths.
-//!
-//! Expected encodings are written out by hand from RFC 4506 rather than
-//! captured from this implementation, so a test failing means the wire changed
-//! and not just that the code did.
+//! The codec's canonical byte layouts, round trips and error paths.
 
 use serde::{Deserialize, Serialize};
 use truenas_xdr::{
@@ -13,8 +9,6 @@ use truenas_xdr::{
     to_writer,
 };
 
-/// Encode `value`, check it byte for byte, decode it back, and check that
-/// `serialized_size` and `to_writer` agree with `to_bytes`.
 #[track_caller]
 fn check<T>(value: &T, expected: &[u8])
 where
@@ -37,13 +31,10 @@ where
     assert_eq!(&decoded, value, "round trip of {value:?}");
 }
 
-// --- scalars -------------------------------------------------------------
-
 #[test]
 fn booleans_are_one_unit() {
     check(&false, &[0, 0, 0, 0]);
     check(&true, &[0, 0, 0, 1]);
-    // Decoding is lenient about which non-zero value stands for true.
     assert!(from_bytes::<bool>(&[0, 0, 0, 2]).unwrap());
 }
 
@@ -54,7 +45,6 @@ fn signed_integers_are_big_endian_twos_complement() {
     check(&-1i32, &[0xff, 0xff, 0xff, 0xff]);
     check(&i32::MIN, &[0x80, 0, 0, 0]);
     check(&i32::MAX, &[0x7f, 0xff, 0xff, 0xff]);
-    // Narrower types widen to one unit.
     check(&-2i8, &[0xff, 0xff, 0xff, 0xfe]);
     check(&-2i16, &[0xff, 0xff, 0xff, 0xfe]);
 }
@@ -83,8 +73,6 @@ fn floats_are_ieee_754_big_endian() {
     check(&1.0f64, &[0x3f, 0xf0, 0, 0, 0, 0, 0, 0]);
     check(&0.0f64, &[0; 8]);
 
-    // NaN survives the bit-level round trip even though it is not equal to
-    // itself, so it cannot go through `check`.
     let bytes = to_bytes(&f64::NAN).unwrap();
     assert!(from_bytes::<f64>(&bytes).unwrap().is_nan());
     assert_eq!(to_bytes(&f32::INFINITY).unwrap(), [0x7f, 0x80, 0x00, 0x00]);
@@ -96,8 +84,6 @@ fn chars_are_one_unit_of_code_point() {
     check(&'\u{1F600}', &[0, 0x01, 0xF6, 0x00]);
 }
 
-// --- strings and opaque --------------------------------------------------
-
 #[test]
 fn strings_are_length_prefixed_and_padded() {
     check(&String::new(), &[0, 0, 0, 0]);
@@ -105,7 +91,6 @@ fn strings_are_length_prefixed_and_padded() {
     check(&"ab".to_string(), &[0, 0, 0, 2, b'a', b'b', 0, 0]);
     check(&"abc".to_string(), &[0, 0, 0, 3, b'a', b'b', b'c', 0]);
     check(&"abcd".to_string(), &[0, 0, 0, 4, b'a', b'b', b'c', b'd']);
-    // Multi-byte UTF-8 is counted in bytes, not characters.
     check(&"é".to_string(), &[0, 0, 0, 2, 0xc3, 0xa9, 0, 0]);
 }
 
@@ -115,7 +100,6 @@ fn variable_opaque_is_length_prefixed_and_padded() {
     check(&VarOpaque(vec![1]), &[0, 0, 0, 1, 1, 0, 0, 0]);
     check(&VarOpaque(vec![1, 2, 3]), &[0, 0, 0, 3, 1, 2, 3, 0]);
     check(&VarOpaque(vec![1, 2, 3, 4]), &[0, 0, 0, 4, 1, 2, 3, 4]);
-    // Zero bytes inside the payload are data, not terminators.
     check(&VarOpaque(vec![0, 0xff, 0]), &[0, 0, 0, 3, 0, 0xff, 0, 0]);
 }
 
@@ -130,11 +114,8 @@ fn fixed_opaque_has_no_length_and_is_padded() {
 
 #[test]
 fn a_vec_of_bytes_is_a_sequence_not_opaque() {
-    // The distinction VarOpaque exists for: four bytes per element.
     check(&vec![1u8, 2], &[0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2]);
 }
-
-// --- composites ----------------------------------------------------------
 
 #[test]
 fn sequences_are_counted_then_concatenated() {
@@ -164,10 +145,8 @@ fn options_are_a_discriminant_then_the_value() {
         &Some("a".to_string()),
         &[0, 0, 0, 1, 0, 0, 0, 1, b'a', 0, 0, 0],
     );
-    // Nested options each get their own discriminant.
     check(&Some(Some(1i32)), &[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
     check(&Some(None::<i32>), &[0, 0, 0, 1, 0, 0, 0, 0]);
-    // Any non-zero discriminant decodes as present.
     assert_eq!(
         from_bytes::<Option<i32>>(&[0, 0, 0, 9, 0, 0, 0, 5]).unwrap(),
         Some(5)
@@ -249,8 +228,6 @@ fn stock_enums_use_the_declaration_index() {
     check(&Stock::Fourth(1, 2), &[0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 2]);
 }
 
-// --- decoding entry points ----------------------------------------------
-
 #[test]
 fn from_bytes_requires_exact_consumption() {
     let bytes = to_bytes(&1i32).unwrap();
@@ -275,7 +252,6 @@ fn from_prefix_returns_the_tail() {
     assert_eq!(rest, b"trailing payload");
     assert_eq!(rest.len(), wire.len() - tail_start);
 
-    // With nothing after the value the tail is empty.
     let exact = to_bytes(&1i32).unwrap();
     let (_, rest) = from_prefix::<i32>(&exact).unwrap();
     assert!(rest.is_empty());
@@ -292,13 +268,11 @@ fn a_short_buffer_reports_how_much_was_missing() {
         from_bytes::<i64>(&[0; 4]).unwrap_err(),
         Error::Eof { need: 4 }
     );
-    // A length prefix promising more than is present.
     assert_eq!(
         from_bytes::<String>(&[0, 0, 0, 8, b'a', b'b', b'c', b'd'])
             .unwrap_err(),
         Error::Eof { need: 4 }
     );
-    // ...including when only the padding is missing.
     assert_eq!(
         from_bytes::<String>(&[0, 0, 0, 1, b'a']).unwrap_err(),
         Error::Eof { need: 3 }
@@ -323,13 +297,11 @@ fn out_of_range_values_are_rejected_per_target_type() {
         from_bytes::<u16>(&[0, 0x01, 0, 0]).unwrap_err(),
         Error::Range
     );
-    // A surrogate is not a scalar value, so it is not a char.
     assert_eq!(
         from_bytes::<char>(&[0, 0, 0xD8, 0x00]).unwrap_err(),
         Error::Range
     );
 
-    // The boundaries themselves decode.
     assert_eq!(
         from_bytes::<i8>(&[0xff, 0xff, 0xff, 0x80]).unwrap(),
         i8::MIN
@@ -345,11 +317,8 @@ fn invalid_utf8_is_rejected() {
     );
 }
 
-// --- strictness ----------------------------------------------------------
-
 #[test]
 fn lenient_decoding_ignores_padding_and_nuls() {
-    // A string whose pad bytes are not zero.
     let wire = [0, 0, 0, 1, b'a', 0xde, 0xad, 0xbe];
     assert_eq!(from_bytes::<String>(&wire).unwrap(), "a");
     assert_eq!(
@@ -357,7 +326,6 @@ fn lenient_decoding_ignores_padding_and_nuls() {
         VarOpaque(vec![b'a'])
     );
 
-    // A string containing a NUL.
     let nul = [0, 0, 0, 2, b'a', 0, 0, 0];
     assert_eq!(from_bytes::<String>(&nul).unwrap(), "a\0");
 }
@@ -381,7 +349,6 @@ fn strict_decoding_rejects_padding_and_nuls() {
         Error::EmbeddedNul
     );
 
-    // Clean input decodes the same either way.
     let clean = to_bytes(&"ab".to_string()).unwrap();
     assert_eq!(
         from_bytes_with::<String>(&clean, Strictness::Strict).unwrap(),
@@ -410,8 +377,6 @@ fn strictness_reaches_fixed_opaque_and_prefix_decoding() {
     assert_eq!(Strictness::default(), Strictness::Lenient);
 }
 
-// --- unsupported constructs ---------------------------------------------
-
 #[test]
 fn maps_are_rejected_in_both_directions() {
     use std::collections::BTreeMap;
@@ -423,9 +388,6 @@ fn maps_are_rejected_in_both_directions() {
     );
 }
 
-/// Asks its deserializer for an identifier, the one request a field or variant
-/// name would make. XDR carries no names on the wire, so there is nothing to
-/// answer it with.
 #[derive(Debug)]
 struct WantsIdentifier;
 
@@ -449,11 +411,9 @@ impl<'de> Deserialize<'de> for WantsIdentifier {
 
 #[test]
 fn self_describing_decoding_is_rejected() {
-    // An untagged enum asks the decoder to look at the bytes and decide, which
-    // XDR cannot answer.
     #[derive(Deserialize, Debug)]
     #[serde(untagged)]
-    #[allow(dead_code)] // never constructed: decoding it is the whole test
+    #[allow(dead_code)]
     enum Untagged {
         Int(i32),
     }
@@ -461,10 +421,6 @@ fn self_describing_decoding_is_rejected() {
     assert_eq!(err, Error::Unsupported("self-describing decoding"));
     assert!(err.to_string().contains("self-describing"));
 
-    // The two entry points that delegate to `deserialize_any` reach the same
-    // refusal rather than a different error or a panic: `IgnoredAny` routes
-    // through `deserialize_ignored_any`, a name request through
-    // `deserialize_identifier`.
     let err = from_bytes::<serde::de::IgnoredAny>(&[0, 0, 0, 1]).unwrap_err();
     assert_eq!(err, Error::Unsupported("self-describing decoding"));
 
@@ -474,7 +430,6 @@ fn self_describing_decoding_is_rejected() {
 
 #[test]
 fn a_sequence_of_unknown_length_is_rejected() {
-    // An iterator serialized without a size hint has no count to write.
     struct Unsized;
     impl Serialize for Unsized {
         fn serialize<S: serde::Serializer>(
@@ -490,11 +445,7 @@ fn a_sequence_of_unknown_length_is_rejected() {
     );
 }
 
-// --- format properties ---------------------------------------------------
-
-/// A serde impl may encode one way for a text format and another for a binary
-/// one. Both halves of this codec must answer binary, or such a type would go
-/// out as a string where the specification has an integer.
+/// This catches either half of the codec reporting itself human-readable.
 #[test]
 fn the_codec_reports_itself_binary() {
     #[derive(Debug, PartialEq)]
@@ -523,8 +474,6 @@ fn the_codec_reports_itself_binary() {
     assert_eq!(to_bytes(&Asks).unwrap(), [0, 0, 0, 0]);
     assert_eq!(from_bytes::<Asks>(&[0, 0, 0, 0]).unwrap(), Asks);
 }
-
-// --- sizing --------------------------------------------------------------
 
 #[test]
 fn serialized_size_matches_the_encoding_without_building_it() {

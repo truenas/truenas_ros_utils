@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 // SPDX-License-Identifier: MIT
-//! Wrapper types for the XDR shapes a stock serde call would encode wrongly.
 
 use serde::de::{self, SeqAccess, Visitor};
 use serde::ser::{SerializeSeq, SerializeTupleStruct};
@@ -11,11 +10,9 @@ use std::marker::PhantomData;
 
 use crate::{SENTINEL_ARRAY_REF, SENTINEL_BOUNDED, SENTINEL_FIXED};
 
-/// Variable-length opaque, RFC 4506 §4.10 (`opaque<>`): a `u32` length, the
-/// bytes, then zero padding to a 4-byte boundary.
+/// Variable-length opaque data (`opaque<>`, RFC 4506 §4.10).
 ///
-/// Needed because a bare `Vec<u8>` is a serde sequence, which encodes one
-/// 4-byte unit per byte.
+/// A bare `Vec<u8>` is a serde sequence and encodes one 4-byte unit per byte.
 ///
 /// ```
 /// # use truenas_xdr::{to_bytes, VarOpaque};
@@ -25,7 +22,7 @@ use crate::{SENTINEL_ARRAY_REF, SENTINEL_BOUNDED, SENTINEL_FIXED};
 /// ```
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct VarOpaque(
-    /// The bytes, unpadded.
+    /// The bytes without their padding.
     pub Vec<u8>,
 );
 
@@ -78,17 +75,10 @@ impl<'de> Deserialize<'de> for VarOpaque {
     }
 }
 
-/// Variable-length opaque borrowed from the input, the zero-copy counterpart
-/// of [`VarOpaque`].
+/// Variable-length opaque data borrowed from the input.
 ///
-/// Decoding yields a slice into the caller's buffer, so a large payload costs
-/// nothing to read. Use it for a field that is only inspected, and
-/// [`VarOpaque`] when the bytes must outlive the input.
-///
-/// A bare `&[u8]` will not do: serde encodes one as a sequence, four bytes per
-/// byte, while decoding one reads opaque — so a round trip through `&[u8]`
-/// does not agree with itself. This type encodes and decodes as opaque both
-/// ways.
+/// A bare `&[u8]` does not round-trip because serde encodes it as a sequence
+/// and decodes it as opaque data. This type is opaque data both ways.
 ///
 /// ```
 /// # use truenas_xdr::{from_bytes, to_bytes, VarOpaqueRef};
@@ -103,7 +93,7 @@ impl<'de> Deserialize<'de> for VarOpaque {
 /// ```
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct VarOpaqueRef<'a>(
-    /// The borrowed bytes, unpadded.
+    /// The borrowed bytes without their padding.
     pub &'a [u8],
 );
 
@@ -156,15 +146,14 @@ impl<'de: 'a, 'a> Deserialize<'de> for VarOpaqueRef<'a> {
     }
 }
 
-/// Variable-length opaque that either borrows its bytes or owns them, for a
-/// type that is decoded from a buffer in one place and built in another.
+/// Variable-length opaque data that borrows its bytes when it is decoded and
+/// may own them when it is built.
 ///
-/// It encodes exactly as [`VarOpaque`] does. Decoding always borrows from the
-/// input, as [`VarOpaqueRef`] does, and [`into_owned`](Self::into_owned)
-/// copies the bytes out when the value has to outlive that input.
+/// It encodes as [`VarOpaque`] does. [`into_owned`](Self::into_owned) gives a
+/// value that outlives the input.
 ///
-/// A bare `Cow<[u8]>` will not do, for the reason a bare `Vec<u8>` will not.
-/// Serde treats it as a sequence and writes four bytes for each byte.
+/// A bare `Cow<[u8]>` is a serde sequence and encodes one 4-byte unit per
+/// byte.
 ///
 /// ```
 /// # use std::borrow::Cow;
@@ -180,13 +169,13 @@ impl<'de: 'a, 'a> Deserialize<'de> for VarOpaqueRef<'a> {
 /// ```
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct VarOpaqueCow<'a>(
-    /// The bytes, unpadded.
+    /// The bytes without their padding.
     pub Cow<'a, [u8]>,
 );
 
 impl VarOpaqueCow<'_> {
-    /// The same bytes in storage of their own, free of the input's lifetime.
-    /// A value that already owns its bytes keeps them and copies nothing.
+    /// The same bytes in storage of their own. A value that already owns its
+    /// bytes keeps them and copies nothing.
     pub fn into_owned(self) -> VarOpaqueCow<'static> {
         VarOpaqueCow(Cow::Owned(self.0.into_owned()))
     }
@@ -235,8 +224,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for VarOpaqueCow<'a> {
     }
 }
 
-/// Fixed-length opaque, RFC 4506 §4.9 (`opaque[N]`): exactly `N` bytes plus
-/// padding, with no length prefix.
+/// Fixed-length opaque data (`opaque[N]`, RFC 4506 §4.9).
 ///
 /// ```
 /// # use truenas_xdr::{to_bytes, FixedOpaque};
@@ -276,9 +264,6 @@ impl<const N: usize> Default for FixedOpaque<N> {
 
 impl<const N: usize> Serialize for FixedOpaque<N> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        // The sentinel name tells the serializer that the `serialize_bytes`
-        // immediately following is fixed opaque; `RawBytes` is what routes the
-        // array through `serialize_bytes` rather than as a sequence.
         s.serialize_newtype_struct(SENTINEL_FIXED, &RawBytes(&self.0))
     }
 }
@@ -302,8 +287,6 @@ impl<'de, const N: usize> Visitor<'de> for FixedVisitor<N> {
         self,
         d: D,
     ) -> Result<Self::Value, D::Error> {
-        // `deserialize_tuple` carries `N` to the codec, which — having seen the
-        // sentinel — reads exactly `N` bytes plus padding.
         d.deserialize_tuple(N, self)
     }
 
@@ -318,14 +301,14 @@ impl<'de, const N: usize> Visitor<'de> for FixedVisitor<N> {
     }
 }
 
-/// A variable-length value held to an upper bound, RFC 4506 §4.10, §4.11 and
-/// §4.13 (`opaque<N>`, `string<N>`, `T<N>`).
+/// A variable-length value held to an upper bound, as in `opaque<N>`,
+/// `string<N>` and `T<N>` (RFC 4506 §4.10, §4.11, §4.13).
 ///
 /// The bound counts bytes for opaque data and strings and elements for an
-/// array. Decoding checks the length the input declares before it reads
-/// anything that length covers, and encoding refuses a longer value. Either
-/// failure is [`Error::TooLong`](crate::Error::TooLong). The bytes of a value
-/// within its bound are the same with or without the wrapper.
+/// array. A length over the bound is [`Error::TooLong`](crate::Error::TooLong)
+/// in either direction. Decoding checks the length before it reads anything
+/// that the length covers. The bytes of a value within its bound are the same
+/// with or without the wrapper.
 ///
 /// ```
 /// # use truenas_xdr::{from_bytes, to_bytes, Bounded, Error, VarOpaqueRef};
@@ -350,13 +333,12 @@ pub struct Bounded<T, const MAX: usize>(
     pub T,
 );
 
-/// A type whose encoding begins with a length, which is the length a
-/// [`Bounded`] bound applies to.
+/// A type whose encoding begins with the length that a [`Bounded`] bound
+/// applies to.
 ///
-/// It is implemented for variable opaque data, strings, `Vec` and
-/// [`VarArrayRef`], and it is sealed. A bound waits for the next length the codec handles, so a type
-/// that began with anything else would leave the bound waiting for a field
-/// it does not belong to.
+/// It is implemented for variable-length opaque data, strings, `Vec` and
+/// [`VarArrayRef`]. It is sealed because a bound applies to the next length
+/// that the codec handles.
 pub trait Counted: sealed::Sealed {}
 
 mod sealed {
@@ -374,8 +356,6 @@ impl<T> sealed::Sealed for VarArrayRef<'_, T> {}
 
 impl<T: Serialize + Counted, const MAX: usize> Serialize for Bounded<T, MAX> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        // The sentinel name carries the bound to the codec, which holds the
-        // next length it writes to that bound.
         let mut held = s.serialize_tuple_struct(SENTINEL_BOUNDED, MAX)?;
         held.serialize_field(&self.0)?;
         held.end()
@@ -409,22 +389,18 @@ impl<'de, T: Deserialize<'de> + Counted, const MAX: usize> Visitor<'de>
         self,
         d: D,
     ) -> Result<Self::Value, D::Error> {
-        // The codec has the bound by now and holds the length `T` reads
-        // first to it.
         T::deserialize(d).map(Bounded)
     }
 }
 
-/// Variable-length array borrowed from the input, RFC 4506 §4.13
-/// (`T name<>`). It keeps the count and leaves the elements as the bytes
-/// they arrived in.
+/// Variable-length array borrowed from the input (`T name<>`, RFC 4506 §4.13).
 ///
-/// Decoding reads every element once, to find where the array ends, and
-/// stores none of them. An array of any length therefore costs no
-/// allocation of its own. [`iter`](Self::iter) decodes the elements again,
-/// one at a time, when they are wanted.
+/// It keeps the count and leaves the elements as the bytes they arrived in.
+/// Decoding reads every element once to find where the array ends and keeps
+/// none of them. [`iter`](Self::iter) decodes the elements again one at a
+/// time.
 ///
-/// It encodes as a `Vec<T>` of the same elements does, and a value that was
+/// It encodes as a `Vec<T>` of the same elements does. A value that was
 /// decoded encodes back to the bytes it came from. Two arrays are equal when
 /// their counts and their bytes are.
 ///
@@ -449,15 +425,15 @@ pub struct VarArrayRef<'a, T> {
 }
 
 impl<'a, T: Deserialize<'a>> VarArrayRef<'a, T> {
-    /// An array of `len` elements that `encoded` holds, one after another
-    /// and with no count in front.
+    /// An array of the `len` elements that `encoded` holds with no count in
+    /// front.
     ///
-    /// Every element is decoded once to check that `encoded` holds exactly
-    /// `len` of them. Fewer is [`Error::Eof`](crate::Error::Eof) and bytes
-    /// left over are [`Error::TrailingBytes`](crate::Error::TrailingBytes).
+    /// Every element is decoded once under
+    /// [`Strictness::Strict`](crate::Strictness::Strict) to check that
+    /// `encoded` holds exactly `len` of them. Fewer is
+    /// [`Error::Eof`](crate::Error::Eof) and bytes left over are
+    /// [`Error::TrailingBytes`](crate::Error::TrailingBytes).
     pub fn from_encoded(len: usize, encoded: &'a [u8]) -> crate::Result<Self> {
-        // An element is at least one unit, so a count past what the bytes
-        // can hold is refused before the loop that would walk it.
         let units = encoded.len() / crate::BYTES_PER_XDR_UNIT;
         if len > units {
             let need = (len - units).saturating_mul(crate::BYTES_PER_XDR_UNIT);
@@ -478,7 +454,7 @@ impl<'a, T: Deserialize<'a>> VarArrayRef<'a, T> {
         }
     }
 
-    /// The elements in order, each decoded when it is reached.
+    /// An iterator that decodes the elements in order as it reaches them.
     ///
     /// The bytes were decoded once already, so an element is not expected
     /// to fail here. An error ends the iteration.
@@ -502,14 +478,11 @@ impl<'a, T> VarArrayRef<'a, T> {
         self.len == 0
     }
 
-    /// The elements as they are encoded, with no count in front.
+    /// The elements as they are encoded with no count in front.
     pub fn encoded(&self) -> &'a [u8] {
         self.encoded
     }
 }
-
-// The impls below are written out because a derive would ask the same of
-// `T`, and the array holds no `T`.
 
 impl<T> Clone for VarArrayRef<'_, T> {
     fn clone(&self) -> Self {
@@ -555,8 +528,8 @@ impl<T> fmt::Debug for VarArrayRef<'_, T> {
 
 impl<T> Serialize for VarArrayRef<'_, T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        // The count goes out as any array's count does, so a bound reaches
-        // it. The elements follow as one run of bytes that are already XDR.
+        // The count goes through `serialize_seq` so that a bound reaches it.
+        // The elements follow as one run of bytes that are already XDR.
         let mut array = s.serialize_seq(Some(self.len))?;
         array.serialize_element(&Encoded(self.encoded))?;
         array.end()
@@ -565,8 +538,6 @@ impl<T> Serialize for VarArrayRef<'_, T> {
 
 impl<'de: 'a, 'a, T: Deserialize<'de>> Deserialize<'de> for VarArrayRef<'a, T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // The sentinel name has the codec mark where the array starts. The
-        // two fields are then the array and the span it turned out to cover.
         d.deserialize_tuple_struct(
             SENTINEL_ARRAY_REF,
             2,
@@ -596,7 +567,7 @@ impl<'de: 'a, 'a, T: Deserialize<'de>> Visitor<'de> for ArrayRefVisitor<'a, T> {
         let Some(Span(span)) = fields.next_element::<Span<'de>>()? else {
             return Err(de::Error::invalid_length(1, &self));
         };
-        // The span starts at the count, which is one unit.
+        // The span begins with the count.
         let encoded = span
             .get(crate::BYTES_PER_XDR_UNIT..)
             .ok_or_else(|| de::Error::invalid_length(span.len(), &self))?;
@@ -608,7 +579,6 @@ impl<'de: 'a, 'a, T: Deserialize<'de>> Visitor<'de> for ArrayRefVisitor<'a, T> {
     }
 }
 
-/// An array read for its count alone. Every element is decoded and dropped.
 struct ElementCount<T>(usize, PhantomData<fn() -> T>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for ElementCount<T> {
@@ -634,7 +604,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ElementCount<T> {
     }
 }
 
-/// The input the codec has read since it marked the start of an array.
 struct Span<'a>(&'a [u8]);
 
 impl<'de: 'a, 'a> Deserialize<'de> for Span<'a> {
@@ -656,7 +625,6 @@ impl<'de: 'a, 'a> Deserialize<'de> for Span<'a> {
     }
 }
 
-/// Bytes that are already XDR, written as they are with no length in front.
 struct Encoded<'a>(&'a [u8]);
 
 impl Serialize for Encoded<'_> {
@@ -665,15 +633,13 @@ impl Serialize for Encoded<'_> {
     }
 }
 
-/// A list of optional data borrowed from the input, RFC 4506 §4.19, which
-/// is how XDR links a chain (`T *next`). Each element comes behind a
-/// boolean of 1, and a boolean of 0 ends the list. It keeps the count and
-/// leaves the elements as the bytes they arrived in, the booleans included.
+/// List of optional data (`T *next`, RFC 4506 §4.19) borrowed from the input.
 ///
-/// Decoding reads every element once, to find where the list ends, and
-/// stores none of them. A list of any length therefore costs no allocation
-/// of its own. [`iter`](Self::iter) decodes the elements again, one at a
-/// time, when they are wanted.
+/// It keeps the count and leaves the elements and their booleans as the bytes
+/// they arrived in. Each element comes behind a boolean of 1. A boolean of 0
+/// ends the list. Decoding reads every element once to find where the list
+/// ends and keeps none of them. [`iter`](Self::iter) decodes the elements
+/// again one at a time.
 ///
 /// A value that was decoded encodes back to the bytes it came from. Two
 /// lists are equal when their counts and their bytes are.
@@ -697,12 +663,12 @@ pub struct ListRef<'a, T> {
 }
 
 impl<'a, T: Deserialize<'a>> ListRef<'a, T> {
-    /// The list that `encoded` holds whole, each element behind a boolean
-    /// of 1 and a boolean of 0 after the last.
+    /// The list that takes up all of `encoded`.
     ///
-    /// Every element is decoded once, to count them and to check that
-    /// `encoded` holds the list and nothing else. A list that runs short is
-    /// [`Error::Eof`](crate::Error::Eof) and bytes left over are
+    /// Every element is decoded once under
+    /// [`Strictness::Strict`](crate::Strictness::Strict) to count them and to
+    /// check that `encoded` holds the list and nothing else. A list that runs
+    /// short is [`Error::Eof`](crate::Error::Eof) and bytes left over are
     /// [`Error::TrailingBytes`](crate::Error::TrailingBytes).
     pub fn from_encoded(encoded: &'a [u8]) -> crate::Result<Self> {
         let mut de =
@@ -721,7 +687,7 @@ impl<'a, T: Deserialize<'a>> ListRef<'a, T> {
         }
     }
 
-    /// The elements in order, each decoded when it is reached.
+    /// An iterator that decodes the elements in order as it reaches them.
     ///
     /// The bytes were decoded once already, so an element is not expected
     /// to fail here. An error ends the iteration.
@@ -745,14 +711,11 @@ impl<'a, T> ListRef<'a, T> {
         self.len == 0
     }
 
-    /// The list as it is encoded, the booleans included.
+    /// The list as it is encoded with its booleans.
     pub fn encoded(&self) -> &'a [u8] {
         self.encoded
     }
 }
-
-// The impls below are written out because a derive would ask the same of
-// `T`, and the list holds no `T`.
 
 impl<T> Clone for ListRef<'_, T> {
     fn clone(&self) -> Self {
@@ -763,7 +726,7 @@ impl<T> Clone for ListRef<'_, T> {
 impl<T> Copy for ListRef<'_, T> {}
 
 impl<T> Default for ListRef<'_, T> {
-    /// The empty list, which is the boolean of 0 alone.
+    /// An empty list is a lone boolean of 0.
     fn default() -> Self {
         ListRef {
             len: 0,
@@ -799,15 +762,12 @@ impl<T> fmt::Debug for ListRef<'_, T> {
 
 impl<T> Serialize for ListRef<'_, T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        // The bytes are already XDR, the booleans among them.
         Encoded(self.encoded).serialize(s)
     }
 }
 
 impl<'de: 'a, 'a, T: Deserialize<'de>> Deserialize<'de> for ListRef<'a, T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // The sentinel name has the codec mark where the list starts. The
-        // two fields are then the list and the span it turned out to cover.
         d.deserialize_tuple_struct(
             SENTINEL_ARRAY_REF,
             2,
@@ -844,7 +804,6 @@ impl<'de: 'a, 'a, T: Deserialize<'de>> Visitor<'de> for ListRefVisitor<'a, T> {
     }
 }
 
-/// A list read for its count alone. Every element is decoded and dropped.
 struct ListCount<T>(usize, PhantomData<fn() -> T>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for ListCount<T> {
@@ -860,10 +819,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ListCount<T> {
                 mut elements: A,
             ) -> Result<ListCount<T>, A::Error> {
                 let mut len = 0;
-                // Each element is optional data, a boolean and then the
-                // element behind a 1. The list has no count in front, so
-                // it is read as a tuple of no fixed length and ends at the
-                // boolean of 0.
                 while let Some(Some(_)) =
                     elements.next_element::<Option<T>>()?
                 {
@@ -872,11 +827,13 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ListCount<T> {
                 Ok(ListCount(len, PhantomData))
             }
         }
+        // The list has no count in front, so it is read as an unbounded
+        // tuple that ends at the boolean of 0.
         d.deserialize_tuple(usize::MAX, V(PhantomData))
     }
 }
 
-/// The elements of a [`ListRef`], decoded one at a time.
+/// An iterator that decodes the elements of a [`ListRef`] one at a time.
 pub struct ListIter<'a, T> {
     rest: &'a [u8],
     left: usize,
@@ -897,8 +854,8 @@ impl<'a, T: Deserialize<'a>> Iterator for ListIter<'a, T> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.left = self.left.checked_sub(1)?;
-        // As for an array, the list was read whole when it was decoded, so
-        // neither the strictness nor the depth is held again here.
+        // The bytes decoded once under whatever strictness and depth bound
+        // held then. Neither is held again, so that they decode now as well.
         let mut de =
             crate::Deserializer::new(self.rest, crate::Strictness::Lenient)
                 .with_max_depth(usize::MAX);
@@ -915,7 +872,7 @@ impl<'a, T: Deserialize<'a>> Iterator for ListIter<'a, T> {
     }
 }
 
-/// The elements of a [`VarArrayRef`], decoded one at a time.
+/// An iterator that decodes the elements of a [`VarArrayRef`] one at a time.
 pub struct VarArrayIter<'a, T> {
     rest: &'a [u8],
     left: usize,
@@ -936,9 +893,8 @@ impl<'a, T: Deserialize<'a>> Iterator for VarArrayIter<'a, T> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.left = self.left.checked_sub(1)?;
-        // The array was read whole when it was decoded, under whatever
-        // strictness and depth held then. Neither is held again here, so
-        // that what decoded once decodes now.
+        // The bytes decoded once under whatever strictness and depth bound
+        // held then. Neither is held again, so that they decode now as well.
         let mut de =
             crate::Deserializer::new(self.rest, crate::Strictness::Lenient)
                 .with_max_depth(usize::MAX);
@@ -957,7 +913,6 @@ impl<'a, T: Deserialize<'a>> Iterator for VarArrayIter<'a, T> {
 
 impl<'a, T: Deserialize<'a>> ExactSizeIterator for VarArrayIter<'a, T> {}
 
-/// A byte slice that serializes through `serialize_bytes`.
 struct RawBytes<'a>(&'a [u8]);
 
 impl Serialize for RawBytes<'_> {
@@ -984,7 +939,6 @@ mod tests {
         let opaque = VarOpaqueRef::from(&data[..]);
         assert_eq!(opaque.as_ref(), &[1, 2, 3]);
         assert_eq!(<&[u8]>::from(opaque), &[1, 2, 3]);
-        // The borrowed form promotes to the owned one by copying its bytes.
         assert_eq!(VarOpaque::from(opaque).0, vec![1, 2, 3]);
         assert_eq!(VarOpaqueRef::default().0, &[] as &[u8]);
     }
@@ -996,7 +950,6 @@ mod tests {
         assert!(matches!(borrowed.0, Cow::Borrowed(_)));
         let owned = VarOpaqueCow::from(vec![1u8, 2, 3]);
         assert!(matches!(owned.0, Cow::Owned(_)));
-        // The two states hold the same bytes, so they compare equal.
         assert_eq!(borrowed, owned);
         assert_eq!(borrowed.as_ref(), &[1, 2, 3]);
         assert_eq!(VarOpaqueCow::default().as_ref(), &[] as &[u8]);

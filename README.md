@@ -19,7 +19,7 @@ other; depend on the one you need.
 | [`truenas_pam`](truenas_pam/) | A PAM client over the system `libpam`: transactions, and a login sequence driven one round at a time |
 | [`truenas_siphash`](truenas_siphash/) | SipHash-2-4, a keyed hash for short inputs, under a key that never prints itself |
 | [`truenas_thread`](truenas_thread/) | The umask and the credentials of the calling thread, kept apart from the rest of its process |
-| [`truenas_xdr`](truenas_xdr/) | A serde codec for XDR (RFC 4506) |
+| [`truenas_xdr`](truenas_xdr/) | A codec for XDR (RFC 4506), with a serde layer |
 | [`truenas_xdr_derive`](truenas_xdr_derive/) | `XdrEnum` and `XdrUnion` derive macros, used through `truenas_xdr`'s `derive` feature |
 
 ## Requirements
@@ -99,10 +99,11 @@ which CI sets, make those failures. `TRUENAS_CHRONY_CHRONYD`,
 `TRUENAS_CHRONY_CHRONYC`, and `TRUENAS_CHRONY_FAKETIME` override the search
 for the tools.
 
-`truenas_xdr`'s `derive` feature is on by default. To check the codec without
-the proc-macro crate:
+`truenas_xdr`'s `serde` and `derive` features are on by default. To check the
+serde layer without the proc-macro crate, and the engine without serde:
 
 ```sh
+cargo test -p truenas_xdr --no-default-features --features serde
 cargo test -p truenas_xdr --no-default-features
 ```
 

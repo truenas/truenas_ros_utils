@@ -1,10 +1,6 @@
 // SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 // SPDX-License-Identifier: MIT
 //! Bounded variable-length data, RFC 4506 §4.10, §4.11 and §4.13.
-//!
-//! A bound is a limit on the length a value declares. Each case here checks
-//! one side of that limit, or checks that the limit reaches the one length it
-//! belongs to and no other.
 
 use std::cell::Cell;
 
@@ -14,8 +10,7 @@ use truenas_xdr::{
     serialized_size, to_bytes,
 };
 
-/// This catches a bound that changes the bytes, and a bound that refuses a
-/// value exactly at the limit.
+/// This catches a bound that changes the bytes or refuses a value at its limit.
 #[test]
 fn a_value_at_its_bound_encodes_like_the_unbounded_value() {
     let opaque = Bounded::<_, 3>(VarOpaque(vec![1, 2, 3]));
@@ -37,7 +32,6 @@ fn a_value_at_its_bound_encodes_like_the_unbounded_value() {
     assert_eq!(to_bytes(&array.0).unwrap(), wire);
     assert_eq!(from_bytes::<Bounded<Vec<u32>, 2>>(&wire).unwrap(), array);
 
-    // A bound of zero admits the empty value and nothing else.
     let empty = Bounded::<_, 0>(VarOpaque(vec![]));
     assert_eq!(to_bytes(&empty).unwrap(), [0, 0, 0, 0]);
     assert_eq!(
@@ -78,8 +72,7 @@ fn one_past_the_bound_is_refused_on_decode() {
     );
 }
 
-/// This catches an encoder that writes a value its bound does not admit. The
-/// standard calls that an error for all three shapes.
+/// This catches an encoder that writes a value its bound does not admit.
 #[test]
 fn one_past_the_bound_is_refused_on_encode() {
     let too_long = Error::TooLong { len: 4, max: 3 };
@@ -110,7 +103,6 @@ thread_local! {
     static DECODED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// An array element that counts how many times it was decoded.
 #[derive(Debug)]
 struct Counting;
 
@@ -123,8 +115,7 @@ impl<'de> Deserialize<'de> for Counting {
     }
 }
 
-/// This catches a bound that is applied after the elements were decoded. A
-/// hostile count must cost nothing past its four bytes.
+/// This catches a bound that is applied after the elements were decoded.
 #[test]
 fn an_array_over_its_bound_decodes_no_element() {
     let wire = [0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3];
@@ -135,15 +126,13 @@ fn an_array_over_its_bound_decodes_no_element() {
     );
     assert_eq!(DECODED.with(Cell::get), 0);
 
-    // The control. Within the bound, every element is decoded.
     let within = from_bytes::<Bounded<Vec<Counting>, 3>>(&wire).unwrap();
     assert_eq!(within.0.len(), 3);
     assert_eq!(DECODED.with(Cell::get), 3);
 }
 
 /// This catches a decoder that reads what a length covers before it holds
-/// the length to the bound. The input ends right after the length, so
-/// reading first would report the missing bytes and not the bound.
+/// the length to the bound.
 #[test]
 fn the_declared_length_is_checked_before_anything_it_covers() {
     let too_long = Error::TooLong { len: 9, max: 3 };
@@ -180,8 +169,6 @@ fn a_bound_applies_to_its_own_length_and_no_other() {
     assert_eq!(to_bytes(&value).unwrap(), wire);
     assert_eq!(from_bytes::<Pair>(&wire).unwrap(), value);
 
-    // An array's bound counts elements. It says nothing about how long each
-    // element is.
     let items = Bounded::<_, 2>(vec![VarOpaque(vec![7; 5])]);
     let wire = [0, 0, 0, 1, 0, 0, 0, 5, 7, 7, 7, 7, 7, 0, 0, 0];
     assert_eq!(to_bytes(&items).unwrap(), wire);
@@ -191,8 +178,7 @@ fn a_bound_applies_to_its_own_length_and_no_other() {
     );
 }
 
-/// This catches nested bounds being confused with each other. The outer one
-/// counts the names and the inner one counts the bytes of each name.
+/// This catches nested bounds being confused with each other.
 #[test]
 fn nested_bounds_each_hold_their_own_level() {
     type Names = Bounded<Vec<Bounded<String, 4>>, 2>;
@@ -218,7 +204,6 @@ fn nested_bounds_each_hold_their_own_level() {
     );
 }
 
-/// Whether `part` points into `whole` and not at separate storage.
 fn borrows_from(part: &[u8], whole: &[u8]) -> bool {
     let start = whole.as_ptr() as usize;
     let at = part.as_ptr() as usize;
@@ -245,8 +230,8 @@ fn a_bounded_borrow_points_into_the_input() {
     assert!(borrows_from(text.0.as_bytes(), &wire));
 }
 
-/// This catches the Cow form being left out of the types a bound accepts,
-/// and a bound that does not reach it in one direction or the other.
+/// This catches a bound that does not accept the Cow form or does not reach
+/// it in one direction.
 #[test]
 fn a_bound_holds_a_cow_opaque() {
     type Handle<'a> = Bounded<VarOpaqueCow<'a>, 3>;

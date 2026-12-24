@@ -1,11 +1,6 @@
 // SPDX-FileCopyrightText: 2026 iXsystems, Inc, DBA TrueNAS
 // SPDX-License-Identifier: MIT
 //! The `XdrEnum` and `XdrUnion` derive macros.
-//!
-//! The point of both is that the discriminant on the wire is the one written
-//! in the type, not the variant's position, so every case here uses gaps,
-//! negatives, or out-of-order values that would encode differently under a
-//! stock derive.
 
 use serde::{Deserialize, Serialize};
 use truenas_xdr::{
@@ -26,8 +21,8 @@ enum Gapped {
 #[repr(i32)]
 enum Implicit {
     A = 5,
-    B, // 6
-    C, // 7
+    B,
+    C,
 }
 
 #[test]
@@ -114,7 +109,6 @@ fn an_unknown_union_discriminant_is_reported_by_name() {
 
 #[test]
 fn a_truncated_union_arm_is_an_error() {
-    // The discriminant says Rect, but only one of its two fields follows.
     assert_eq!(
         from_bytes::<Shape>(&[0, 0, 0, 9, 0, 0, 0, 2]).unwrap_err(),
         Error::Eof { need: 4 }
@@ -173,7 +167,7 @@ fn derived_types_nest_inside_ordinary_structures() {
         bytes,
         [
             0, 0, 0, 4, // kind
-            0, 0, 0, 2, // shapes: count
+            0, 0, 0, 2, // the count of shapes
             0, 0, 0, 1, // Void
             0, 0, 0, 4, 0, 0, 0, 2, // Radius(2)
             0, 0, 0, 1, 0xff, 0xff, 0xff, 0xfd, // maybe
@@ -190,8 +184,7 @@ enum Named<'a> {
     Token { id: u32, bytes: VarOpaqueRef<'a> } = 2,
 }
 
-/// This catches a lifetime changing the bytes. A borrowed arm must encode
-/// exactly as an owned arm of the same XDR type does.
+/// This catches a lifetime changing the bytes of a borrowed arm.
 #[test]
 fn a_union_with_a_lifetime_encodes_its_arms_unchanged() {
     let cases: [(Named<'_>, &[u8]); 3] = [
@@ -216,7 +209,6 @@ fn a_union_with_a_lifetime_encodes_its_arms_unchanged() {
     }
 }
 
-/// Whether `part` points into `whole` and not at separate storage.
 fn borrows_from(part: &[u8], whole: &[u8]) -> bool {
     let start = whole.as_ptr() as usize;
     let at = part.as_ptr() as usize;
@@ -247,8 +239,7 @@ enum TwoSources<'a, 'b> {
     Right(VarOpaqueRef<'b>) = 2,
 }
 
-/// This catches the generated impl bounding the input by the first lifetime
-/// alone, which does not compile for a union that names two.
+/// This catches the generated impl tying the input to the first lifetime only.
 #[test]
 fn a_union_may_borrow_under_two_lifetimes() {
     let cases: [(TwoSources<'_, '_>, &[u8]); 2] = [
@@ -278,9 +269,8 @@ enum Status {
     Other(i32),
 }
 
-/// This catches the default arm stealing a discriminant that has an arm of
-/// its own, and a matched discriminant being lost or rewritten on the way
-/// back out.
+/// This catches a default arm that takes a discriminant with an arm of its own
+/// or that changes the one it matched.
 #[test]
 fn a_default_arm_takes_every_discriminant_without_an_arm() {
     let cases: [(Status, &[u8]); 4] = [
@@ -308,7 +298,7 @@ enum Offload {
     },
 }
 
-/// This catches a default arm that drops its body, or reads the body before
+/// This catches a default arm that drops its body or reads the body before
 /// the discriminant.
 #[test]
 fn a_default_arm_may_carry_a_body() {
@@ -324,7 +314,6 @@ fn a_default_arm_may_carry_a_body() {
         from_bytes::<Offload>(&[0, 0, 0, 0, 0, 0, 0, 4]).unwrap(),
         Offload::Done(4)
     );
-    // The discriminant arrived and the eight bytes of the body did not.
     assert_eq!(
         from_bytes::<Offload>(&[0, 0, 0, 9]).unwrap_err(),
         Error::Eof { need: 8 }
@@ -340,7 +329,7 @@ enum Outcome {
 }
 
 /// This catches a default arm that accepts a value its discriminant type
-/// does not define. §4.15 requires a legal value of the discriminant.
+/// does not define.
 #[test]
 fn a_default_arm_may_type_its_discriminant_as_an_enum() {
     let cases: [(Outcome, &[u8]); 3] = [
@@ -358,8 +347,7 @@ fn a_default_arm_may_type_its_discriminant_as_an_enum() {
     }
 }
 
-/// This catches an encoding that would decode as a different arm. The bytes
-/// for `Other(0)` are the discriminant of `Ok` with its body missing.
+/// This catches an encoding that would decode as a different arm.
 #[test]
 fn a_default_arm_cannot_encode_a_discriminant_that_has_an_arm() {
     for value in [Status::Other(0), Status::Other(5)] {
@@ -391,8 +379,7 @@ enum NoDiscriminant {
     Other(()),
 }
 
-/// This catches a default arm writing a discriminant of the wrong width,
-/// which would shift every byte after it.
+/// This catches a default arm writing a discriminant of the wrong width.
 #[test]
 fn a_default_discriminant_must_encode_to_one_unit() {
     assert!(to_bytes(&WideDiscriminant::Other(7)).is_err());
@@ -408,8 +395,7 @@ enum Reply<'a> {
     Refused(i32, VarOpaqueRef<'a>),
 }
 
-/// This catches the default arm and a lifetime failing to compose, since a
-/// result union needs both.
+/// This catches the default arm and a lifetime failing to compose.
 #[test]
 fn a_default_arm_may_borrow_its_body() {
     let wire = [0, 0, 0, 13, 0, 0, 0, 2, 7, 8, 0, 0];
