@@ -69,6 +69,11 @@
 //! [`Db::scan`] and the methods of a [`ReadTxn`] pass borrowed slices that
 //! live inside the transaction, and copy nothing.
 //!
+//! A thread keeps the handle of its read transaction on an environment
+//! between reads and renews it for the next one, so a read allocates no
+//! transaction. Between reads the handle holds no snapshot and keeps no page
+//! from reuse.
+//!
 //! # One transaction per thread
 //!
 //! LMDB allows a thread only one transaction on an environment at a time.

@@ -54,7 +54,7 @@ impl Iter {
         start: Option<Box<[u8]>>,
         prefix: Option<Box<[u8]>>,
     ) -> Result<Iter> {
-        let txn = TxnGuard::begin(db.env(), true)?;
+        let txn = TxnGuard::read(db.env())?;
         let cursor = CursorGuard::open(&txn, dbi)?;
         Ok(Iter {
             cursor,

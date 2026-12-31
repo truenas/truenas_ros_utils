@@ -95,7 +95,7 @@ impl Db {
     /// Copies out of the mmap, so this allocates. [`get_into`](Db::get_into)
     /// reuses a buffer; [`with_value`](Db::with_value) avoids the copy.
     pub fn get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
-        let txn = TxnGuard::begin(&self.env, true)?;
+        let txn = TxnGuard::read(&self.env)?;
         // Copied while `txn` is live: the slice dies with the transaction.
         Ok(self.raw_get(&txn, key.as_ref())?.map(<[u8]>::to_vec))
     }
@@ -110,7 +110,7 @@ impl Db {
         out: &mut Vec<u8>,
     ) -> Result<bool> {
         out.clear();
-        let txn = TxnGuard::begin(&self.env, true)?;
+        let txn = TxnGuard::read(&self.env)?;
         match self.raw_get(&txn, key.as_ref())? {
             Some(value) => {
                 out.extend_from_slice(value);
@@ -142,13 +142,13 @@ impl Db {
         key: impl AsRef<[u8]>,
         f: impl FnOnce(Option<&[u8]>) -> R,
     ) -> Result<R> {
-        let txn = TxnGuard::begin(&self.env, true)?;
+        let txn = TxnGuard::read(&self.env)?;
         Ok(f(self.raw_get(&txn, key.as_ref())?))
     }
 
     /// Whether `key` is present.
     pub fn contains_key(&self, key: impl AsRef<[u8]>) -> Result<bool> {
-        let txn = TxnGuard::begin(&self.env, true)?;
+        let txn = TxnGuard::read(&self.env)?;
         Ok(self.raw_get(&txn, key.as_ref())?.is_some())
     }
 
@@ -209,7 +209,7 @@ impl Db {
     /// store whose user data lives in named databases reports their count
     /// here, not zero.
     pub fn len(&self) -> Result<u64> {
-        let txn = TxnGuard::begin(&self.env, true)?;
+        let txn = TxnGuard::read(&self.env)?;
         let mut stat = MDB_stat::default();
         // SAFETY: a live transaction, a valid handle, and an out-param.
         check(unsafe { mdb_stat(txn.txn, self.dbi, &mut stat) })?;
@@ -226,7 +226,7 @@ impl Db {
     /// The database's B-tree statistics: page size, depth, pages by kind,
     /// and entries, counted as [`len`](Db::len) counts.
     pub fn stat(&self) -> Result<Stat> {
-        let txn = TxnGuard::begin(&self.env, true)?;
+        let txn = TxnGuard::read(&self.env)?;
         Stat::read(&txn, self.dbi)
     }
 
@@ -395,7 +395,7 @@ impl Db {
         prefix: Option<&[u8]>,
         mut f: impl FnMut(&[u8], &[u8]) -> ControlFlow<B>,
     ) -> Result<Option<B>> {
-        let txn = TxnGuard::begin(&self.env, true)?;
+        let txn = TxnGuard::read(&self.env)?;
         let cursor = CursorGuard::open(&txn, self.dbi)?;
         let mut started = false;
         // SAFETY: `txn` outlives every borrow below, and the slices do not

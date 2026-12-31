@@ -67,10 +67,11 @@ struct Inner<'e> {
 
 impl<'e> Inner<'e> {
     fn begin(env: &'e Env, read_only: bool) -> Result<Inner<'e>> {
-        Ok(Inner {
-            guard: TxnGuard::begin(env, read_only)?,
-            env,
-        })
+        let guard = match read_only {
+            true => TxnGuard::read(env)?,
+            false => TxnGuard::begin(env, false)?,
+        };
+        Ok(Inner { guard, env })
     }
 
     /// `db` must belong to this transaction's environment. LMDB has no check
