@@ -30,6 +30,7 @@ use crate::error::{Result, check};
 use crate::ffi::*;
 use crate::gate::Gate;
 use crate::transaction::{ReadTxn, WriteTxn};
+use crate::txn::Kept;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs::DirBuilder;
@@ -169,12 +170,14 @@ struct SlotState {
 }
 
 /// What one open of an environment shares among its handles.
-struct Generation {
+pub(crate) struct Generation {
     /// Serializes `mdb_dbi_open`, which `lmdb.h` forbids running in concurrent
     /// transactions in one process.
     dbi_lock: Mutex<()>,
     /// The generation's transactions, for [`Env::set_map_size`].
     gate: Gate,
+    /// The read transactions that threads keep between their reads.
+    kept: Kept,
 }
 
 impl Generation {
@@ -182,7 +185,16 @@ impl Generation {
         Arc::new(Generation {
             dbi_lock: Mutex::new(()),
             gate: Gate::new(),
+            kept: Kept::new(),
         })
+    }
+
+    pub(crate) fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    pub(crate) fn kept(&self) -> &Kept {
+        &self.kept
     }
 }
 
@@ -507,6 +519,10 @@ impl Env {
         &self.generation.gate
     }
 
+    pub(crate) fn generation(&self) -> &Arc<Generation> {
+        &self.generation
+    }
+
     pub(crate) fn lock_dbi(&self) -> MutexGuard<'_, ()> {
         self.generation
             .dbi_lock
@@ -540,6 +556,9 @@ impl Drop for Env {
         // the slot lock, so a concurrent open of this path blocks, finds the
         // slot empty, and opens a fresh environment instead of observing a
         // half-closed one. Other paths' slots are untouched.
+        // No handle is left to read through, so no thread renews what it
+        // kept. `lmdb.h` wants every transaction freed before the close.
+        self.generation.kept.close();
         // SAFETY: `state.env == self.env`, valid and open, closed exactly once.
         unsafe {
             mdb_env_sync(self.env, 1);

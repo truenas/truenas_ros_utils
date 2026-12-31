@@ -176,6 +176,9 @@ unsafe extern "C" {
     /// touched afterwards, not even to abort it.
     pub fn mdb_txn_commit(txn: *mut MDB_txn) -> c_int;
     pub fn mdb_txn_abort(txn: *mut MDB_txn);
+    /// Ends a read transaction and keeps its handle for `mdb_txn_renew`.
+    pub fn mdb_txn_reset(txn: *mut MDB_txn);
+    pub fn mdb_txn_renew(txn: *mut MDB_txn) -> c_int;
 
     pub fn mdb_dbi_open(
         txn: *mut MDB_txn,

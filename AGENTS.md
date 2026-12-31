@@ -255,8 +255,24 @@ Do not change these without a new reason.
   fence alone, and a resize runs `membarrier(2)` before it reads the records.
   Beginning and ending a read transaction then takes no locked instruction.
 - `TxnGuard` stays three words, which a compile-time assertion holds. A larger
-  guard is copied out of `TxnGuard::begin` with loads that each span two of its
-  stores, and every transaction stalls on them.
+  guard is copied out of `TxnGuard::begin` with loads that each span two of
+  its stores, and every transaction stalls on them. The lowest bit of its
+  pointer to the open of the environment says that the thread keeps the
+  transaction.
+- A thread keeps the handle of its read transaction on an environment between
+  reads. `TxnGuard::read` renews it with `mdb_txn_renew`, and the guard resets
+  it with `mdb_txn_reset`, so a read allocates no transaction. A reset handle
+  holds no snapshot and pins no page.
+- A transaction that may be committed begins on a handle of its own, because a
+  commit frees the handle. Opening a database handle is such a transaction.
+- The last handle of an environment frees the kept handles of every thread
+  before it closes the environment, and a thread that exits frees its own.
+  Each is freed under the lock of the list of its open (`Kept` in
+  `truenas_mdb/src/txn.rs`), so it is freed once and while the environment is
+  open.
+- One thread-local record holds the slots that a thread has claimed and the
+  handles that it keeps. A read reaches thread-local storage once when it
+  begins and once when it ends.
 - A gate holds no state per thread, so an environment costs the same however
   many threads read it. Thread records are never freed, and a new thread takes
   the record of one that exited.
